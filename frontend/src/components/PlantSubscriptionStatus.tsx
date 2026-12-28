@@ -78,26 +78,6 @@ export function PlantSubscriptionStatus({ plantId }: { plantId?: string }) {
             <AppText variant="caption">{plan.status === "SCHEDULED" ? "Starts " + indianDate(plan.starts_at) + " · Ends " : "Ends "}{indianDate(plan.ends_at)}</AppText>
             {plan.status === "EXPIRED" ? <AppText variant="bodyMuted">Your plant and subscription history remain registered. Renewal availability depends on your account.</AppText> : null}
           </> : <AppText variant="bodyMuted">No recorded subscription for this plant.</AppText>}
-          {plant.promotion_cycle ? <View style={{ gap: spacing.xs }}>
-            <AppText variant="heading">Plant promotion</AppText>
-            <AppText variant="caption">Cycle {plant.promotion_cycle.cycle_number} · {plant.promotion_cycle.used_days.length}/3 purchased</AppText>
-            {[7, 15, 30].map(days => {
-              const used = plant.promotion_cycle!.used_days.includes(days);
-              const eligible = plant.promotion_cycle!.available_days.includes(days);
-              return <View key={days} testID={`promotion-cycle-${plant.plant_id}-${days}`}
-                style={{ padding: spacing.sm, borderWidth: 1, borderColor: colors.border, borderRadius: 8, gap: spacing.xs }}>
-                <AppText variant="label">{days} Days · {days === 7 ? "Visibility Boost" : days === 15 ? "Growth Boost" : "Maximum Reach"}</AppText>
-                <AppText variant="caption" color={used ? colors.warning : colors.onSurface}>
-                  {used ? "Purchased in this cycle" : eligible ? "Eligible for a new promotion" : "Unavailable"}
-                </AppText>
-              </View>;
-            })}
-            <AppText variant="caption">Each package can be used once per plant in a cycle. All three reopen after the cycle completes.</AppText>
-          </View> : null}
-          {plant.promotion ? <AppText variant="caption">
-            Promotion: {plant.promotion.status} · {plant.promotion.radius_km} km
-            {plant.promotion.ends_at ? " · Ends " + indianDate(plant.promotion.ends_at) : ""}
-          </AppText> : null}
           <CommercialSandboxCheckout plantId={plant.plant_id} />
           <CommercialLiveCheckout plantId={plant.plant_id} />
           <CommercialRazorpayCheckout plantId={plant.plant_id} />
