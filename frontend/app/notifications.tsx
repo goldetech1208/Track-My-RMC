@@ -24,6 +24,12 @@ import { fonts, fontSize, radius, spacing } from "@/src/theme/tokens";
 
 type Feed = { unread: number; items: { id: string; event: string; title: string; body: string; read: boolean; created_at: string | null }[] };
 
+type OwnerWhatsApp = {
+  enabled: boolean;
+  delivery_worker_enabled: boolean;
+  delivery: { pending: number; delivered: number; needs_review: number };
+};
+
 const ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
   new_order: "cube-outline", order_approved: "checkmark-circle-outline", order_rejected: "close-circle-outline",
   dispatched: "navigate-outline", delivered: "checkmark-done-outline", trip_assigned: "bus-outline",
@@ -36,6 +42,39 @@ export default function Notifications() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { data, loading, refetch } = useGet<Feed>("/notifications");
+  const isOwner = user?.role === "owner" || user?.role === "plant_owner";
+  const ownerAlerts = useGet<OwnerWhatsApp>(isOwner ? "/notifications/owner-whatsapp" : null);
+  const [waBusy, setWaBusy] = useState(false);
+  const [waMessage, setWaMessage] = useState("");
+  const startOwnerAlerts = async () => {
+    if (!token) return;
+    setWaBusy(true);
+    setWaMessage("");
+    try {
+      const result = await apiPost<{ command: string; number: string }>("/notifications/owner-whatsapp/start", token);
+      if (!/^[1-9][0-9]{9,14}$/.test(result.number)) throw new Error("Invalid sender");
+      setWaMessage("Send the prepared message from your registered WhatsApp number, then return and refresh.");
+      await Linking.openURL(`https://wa.me/${result.number}?text=${encodeURIComponent(result.command)}`);
+    } catch {
+      setWaMessage("Could not open WhatsApp setup. Check that your plant is approved and your registered number is correct.");
+    } finally {
+      setWaBusy(false);
+      ownerAlerts.refetch();
+    }
+  };
+  const stopOwnerAlerts = async () => {
+    if (!token) return;
+    setWaBusy(true);
+    setWaMessage("");
+    try {
+      await apiPost("/notifications/owner-whatsapp/stop", token);
+      ownerAlerts.refetch();
+    } catch {
+      setWaMessage("Could not pause WhatsApp alerts. Please try again.");
+    } finally {
+      setWaBusy(false);
+    }
+  };
   const [permission, setPermission] = useState<string | null>(null);
   const [optedIn, setOptedIn] = useState(false);
   const [permissionError, setPermissionError] = useState<string | null>(null);
@@ -100,7 +139,26 @@ export default function Notifications() {
       </View>
 
       <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }} showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={false} onRefresh={refetch} tintColor={colors.brand} />}>
+        refreshControl={<RefreshControl refreshing={false} onRefresh={() => { refetch(); if (isOwner) ownerAlerts.refetch(); }} tintColor={colors.brand} />}>
+        {isOwner && ownerAlerts.data ? (
+          <Card style={{ gap: spacing.sm }}>
+            <AppText variant="heading">Plant WhatsApp alerts</AppText>
+            <AppText variant="bodyMuted">
+              Receive orders, quotations, deliveries, payments and safety updates for your approved plants on your registered WhatsApp number.
+            </AppText>
+            <AppText variant="label">{ownerAlerts.data.enabled ? "Mobile verified · Alerts enabled" : "Not enabled"}</AppText>
+            {!ownerAlerts.data.delivery_worker_enabled ? <AppText variant="caption">Delivery is not yet activated by TrackMyRMC.</AppText> : null}
+            {ownerAlerts.data.enabled ? (
+              <Button label="Pause WhatsApp alerts" variant="outline" loading={waBusy} onPress={() => void stopOwnerAlerts()} />
+            ) : (
+              <Button label="Verify mobile and enable" disabled={!ownerAlerts.data.delivery_worker_enabled} loading={waBusy} onPress={() => void startOwnerAlerts()} />
+            )}
+            <Button label="Refresh WhatsApp status" variant="outline" onPress={() => ownerAlerts.refetch()} />
+            <AppText variant="caption">Delivered: {ownerAlerts.data.delivery.delivered} · Pending: {ownerAlerts.data.delivery.pending} · Needs review: {ownerAlerts.data.delivery.needs_review}</AppText>
+            {waMessage ? <AppText variant="caption">{waMessage}</AppText> : null}
+          </Card>
+        ) : null}
+
         {Platform.OS === "android" && permission && (permission !== "granted" || !optedIn) ? (
           <Card style={{ gap: spacing.sm }}>
             <View style={{ flexDirection: "row", gap: spacing.sm, alignItems: "center" }}>
