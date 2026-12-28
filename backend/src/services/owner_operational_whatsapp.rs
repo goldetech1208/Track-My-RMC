@@ -7,12 +7,16 @@ use uuid::Uuid;
 pub const TEMPLATE_BODY: &str = "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.";
 
 pub fn enabled() -> bool {
-    std::env::var("OWNER_OPERATIONAL_WHATSAPP_ENABLED").ok().as_deref() == Some("true")
+    std::env::var("OWNER_OPERATIONAL_WHATSAPP_ENABLED")
+        .ok()
+        .as_deref()
+        == Some("true")
 }
 
 pub fn template_contract(item: &Value) -> bool {
     item["components"].as_array().is_some_and(|parts| {
-        parts.len() == 1 && parts[0]["type"] == "BODY"
+        parts.len() == 1
+            && parts[0]["type"] == "BODY"
             && parts[0]["text"].as_str() == Some(TEMPLATE_BODY)
     })
 }
@@ -32,8 +36,14 @@ pub async fn apply_inbound(
         return Ok(());
     }
     let text = text.trim();
-    let upper = text.trim_end_matches(['.', '!', '?']).trim().to_ascii_uppercase();
-    if matches!(upper.as_str(), "STOP PLANT ALERTS" | "STOP ALL" | "STOP" | "UNSUBSCRIBE" | "OPT OUT") {
+    let upper = text
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "STOP PLANT ALERTS" | "STOP ALL" | "STOP" | "UNSUBSCRIBE" | "OPT OUT"
+    ) {
         sqlx::query(
             "UPDATE plant_owner_whatsapp_preferences
              SET enabled=FALSE,challenge=NULL,challenge_expires_at=NULL WHERE phone=$1",
@@ -43,8 +53,10 @@ pub async fn apply_inbound(
         .await?;
         return Ok(());
     }
-    let Some(challenge) = upper.strip_prefix("START PLANT ALERTS ")
-        .and_then(|raw| Uuid::parse_str(raw).ok()) else {
+    let Some(challenge) = upper
+        .strip_prefix("START PLANT ALERTS ")
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    else {
         return Ok(());
     };
     sqlx::query(
@@ -66,6 +78,18 @@ pub async fn apply_inbound(
 }
 
 pub async fn preference(db: &PgPool, owner: Uuid) -> Result<Value, AppError> {
+    let registered_suffix: Option<String> = sqlx::query_scalar(
+        "SELECT right(ltrim(u.phone,'+'),4) FROM users u
+         WHERE u.id=$1 AND u.is_active AND u.role IN ('owner','plant_owner')
+         AND ltrim(u.phone,'+') ~ '^[1-9][0-9]{9,14}$'
+         AND EXISTS(SELECT 1 FROM rmc_plants p JOIN plant_listing_requests r
+                    ON r.plant_id=p.id AND r.status='APPROVED'
+                    WHERE p.owner_id=u.id AND p.is_active)
+         AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f WHERE f.user_id=u.id)",
+    )
+    .bind(owner)
+    .fetch_optional(db)
+    .await?;
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM plant_owner_whatsapp_eligible WHERE owner_id=$1)",
     )
@@ -82,7 +106,7 @@ pub async fn preference(db: &PgPool, owner: Uuid) -> Result<Value, AppError> {
     .bind(owner)
     .fetch_one(db)
     .await?;
-    Ok(json!({"enabled":active,"delivery_worker_enabled":enabled(),"delivery":counts}))
+    Ok(json!({"eligible":registered_suffix.is_some(),"registered_phone_suffix":registered_suffix,"enabled":active,"delivery_worker_enabled":enabled(),"delivery":counts}))
 }
 
 pub async fn create_challenge(db: &PgPool, owner: Uuid) -> Result<Uuid, AppError> {
@@ -104,7 +128,9 @@ pub async fn create_challenge(db: &PgPool, owner: Uuid) -> Result<Uuid, AppError
     .execute(db)
     .await?;
     if result.rows_affected() == 0 {
-        return Err(AppError::Forbidden("An approved plant and a registered international mobile number are required".into()));
+        return Err(AppError::Forbidden(
+            "An approved plant and a registered international mobile number are required".into(),
+        ));
     }
     Ok(challenge)
 }
@@ -191,11 +217,18 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
     let template = "trackmyrmc_owner_plant_update";
     let locale = "en_US";
     super::whatsapp_service::require_template_contract(
-        state, waba, template, locale, "UTILITY",
+        state,
+        waba,
+        template,
+        locale,
+        "UTILITY",
         super::whatsapp_service::TemplateContract::OwnerOperational,
-    ).await?;
+    )
+    .await?;
     let url = crate::routes::admin_whatsapp::meta_graph_endpoint(
-        &state.config.meta_graph_api_version, sender, "messages",
+        &state.config.meta_graph_api_version,
+        sender,
+        "messages",
     )?;
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -212,9 +245,9 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         )
         .fetch_optional(&state.db)
         .await?;
-        let Some((id,attempts)) = row else { break };
+        let Some((id, attempts)) = row else { break };
         // Re-check membership, approval, current phone and exact consent generation.
-        let details: Option<(String,String,String,String)> = sqlx::query_as(
+        let details: Option<(String, String, String, String)> = sqlx::query_as(
             "SELECT e.phone,e.plant_name,q.event,q.reference FROM plant_owner_whatsapp_outbox q
              JOIN plant_owner_whatsapp_eligible e ON e.plant_id=q.plant_id
                AND e.owner_id=q.owner_id AND e.consented_at=q.consented_at
@@ -223,34 +256,47 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         .bind(id)
         .fetch_optional(&state.db)
         .await?;
-        let (status, error, provider_id) = if let Some((phone,plant,event,reference)) = details {
-            let params: Vec<Value> = [plant,event,reference].iter()
-                .map(|arg| json!({"type":"text","text":clean_parameter(arg)})).collect();
+        let (status, error, provider_id) = if let Some((phone, plant, event, reference)) = details {
+            let params: Vec<Value> = [plant, event, reference]
+                .iter()
+                .map(|arg| json!({"type":"text","text":clean_parameter(arg)}))
+                .collect();
             let payload = json!({
                 "messaging_product":"whatsapp","recipient_type":"individual","to":phone,
                 "type":"template","biz_opaque_callback_data":format!("owner-operational/{id}"),
                 "template":{"name":template,"language":{"code":locale},
                     "components":[{"type":"body","parameters":params}]}
             });
-            match client.post(url.clone()).bearer_auth(token).json(&payload).send().await {
+            match client
+                .post(url.clone())
+                .bearer_auth(token)
+                .json(&payload)
+                .send()
+                .await
+            {
                 Ok(response) if response.status().is_success() => {
                     let result = response.json::<Value>().await.ok();
-                    let provider_id = result.as_ref().and_then(|v| v["messages"][0]["id"].as_str())
-                        .filter(|id| super::whatsapp_service::valid_message_id(id)).map(str::to_owned);
+                    let provider_id = result
+                        .as_ref()
+                        .and_then(|v| v["messages"][0]["id"].as_str())
+                        .filter(|id| super::whatsapp_service::valid_message_id(id))
+                        .map(str::to_owned);
                     if provider_id.is_some() {
-                        ("ACCEPTED",None,provider_id)
+                        ("ACCEPTED", None, provider_id)
                     } else {
-                        ("UNCERTAIN",Some("provider_outcome_unknown"),None)
+                        ("UNCERTAIN", Some("provider_outcome_unknown"), None)
                     }
                 }
-                Ok(response) if response.status().as_u16()==429 && attempts<3 =>
-                    ("PENDING",Some("provider_rate_limited"),None),
-                Ok(response) if response.status().is_client_error() =>
-                    ("FAILED",Some("provider_rejected"),None),
-                _ => ("UNCERTAIN",Some("provider_outcome_unknown"),None),
+                Ok(response) if response.status().as_u16() == 429 && attempts < 3 => {
+                    ("PENDING", Some("provider_rate_limited"), None)
+                }
+                Ok(response) if response.status().is_client_error() => {
+                    ("FAILED", Some("provider_rejected"), None)
+                }
+                _ => ("UNCERTAIN", Some("provider_outcome_unknown"), None),
             }
         } else {
-            ("SUPPRESSED",Some("recipient_no_longer_eligible"),None)
+            ("SUPPRESSED", Some("recipient_no_longer_eligible"), None)
         };
         sqlx::query(
             "UPDATE plant_owner_whatsapp_outbox SET status=$2,last_error=$3,
@@ -263,30 +309,47 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         .bind(provider_id)
         .execute(&state.db)
         .await?;
-        if matches!(status,"FAILED"|"UNCERTAIN") {
-            notice_failure(state,id).await?;
+        if matches!(status, "FAILED" | "UNCERTAIN") {
+            notice_failure(state, id).await?;
         }
     }
     Ok(())
 }
 
 fn clean_parameter(raw: &str) -> String {
-    let text: String = raw.split_whitespace().collect::<Vec<_>>().join(" ")
-        .chars().filter(|c| !c.is_control()).take(180).collect();
-    if text.is_empty() { "Not provided".into() } else { text }
+    let text: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(180)
+        .collect();
+    if text.is_empty() {
+        "Not provided".into()
+    } else {
+        text
+    }
 }
 
 pub async fn mark_provider_status(
-    state: &AppState, provider_id: &str, status: &str, callback: Option<&str>,
+    state: &AppState,
+    provider_id: &str,
+    status: &str,
+    callback: Option<&str>,
 ) -> Result<(), AppError> {
     if !super::whatsapp_service::valid_message_id(provider_id) {
         return Ok(());
     }
     let status = match status {
-        "sent" => "SENT", "delivered" => "DELIVERED", "read" => "READ", "failed" => "FAILED",
+        "sent" => "SENT",
+        "delivered" => "DELIVERED",
+        "read" => "READ",
+        "failed" => "FAILED",
         _ => return Ok(()),
     };
-    let callback_id = callback.and_then(|v| v.strip_prefix("owner-operational/"))
+    let callback_id = callback
+        .and_then(|v| v.strip_prefix("owner-operational/"))
         .and_then(|v| Uuid::parse_str(v).ok());
     let changed: Option<Uuid> = sqlx::query_scalar(
         "UPDATE plant_owner_whatsapp_outbox SET status=$2,provider_id=COALESCE(provider_id,$1),
@@ -303,8 +366,8 @@ pub async fn mark_provider_status(
     .bind(callback_id)
     .fetch_optional(&state.db)
     .await?;
-    if let Some(id) = changed.filter(|_| status=="FAILED") {
-        notice_failure(state,id).await?;
+    if let Some(id) = changed.filter(|_| status == "FAILED") {
+        notice_failure(state, id).await?;
     }
     Ok(())
 }
@@ -387,7 +450,7 @@ mod tests {
         let recipient: Uuid = sqlx::query_scalar("SELECT owner_id FROM plant_owner_whatsapp_outbox WHERE plant_id=$1")
             .bind(plant).fetch_one(&db).await.unwrap();
         assert_eq!(recipient, owner);
-        let (source,entity,event,reference): (String,Uuid,String,String) = sqlx::query_as(
+        let (source, entity, event, reference): (String, Uuid, String, String) = sqlx::query_as(
             "SELECT source,entity_id,event,reference FROM plant_owner_whatsapp_outbox WHERE plant_id=$1"
         ).bind(plant).fetch_one(&db).await.unwrap();
         sqlx::query("SELECT enqueue_plant_owner_whatsapp($1,$2,$3,$4,$5)")
