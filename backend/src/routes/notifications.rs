@@ -189,7 +189,9 @@ pub async fn owner_whatsapp_preference(
     user: AuthUser,
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&user, &["owner", "plant_owner"])?;
-    Ok(Json(owner_operational_whatsapp::preference(&state.db, user.user_id).await?))
+    Ok(Json(
+        owner_operational_whatsapp::preference(&state.db, user.user_id).await?,
+    ))
 }
 
 pub async fn owner_whatsapp_start(
@@ -198,14 +200,22 @@ pub async fn owner_whatsapp_start(
 ) -> Result<impl IntoResponse, AppError> {
     check_role(&user, &["owner", "plant_owner"])?;
     if !owner_operational_whatsapp::enabled() {
-        return Err(AppError::Conflict("Plant WhatsApp notifications are not yet available".into()));
+        return Err(AppError::Conflict(
+            "Plant WhatsApp notifications are not yet available".into(),
+        ));
     }
-    let number = std::env::var("OWNER_OPERATIONAL_WHATSAPP_NUMBER").ok()
-        .filter(|v| (10..=15).contains(&v.len()) && !v.starts_with('0')
-            && v.bytes().all(|b| b.is_ascii_digit()))
+    let number = std::env::var("OWNER_OPERATIONAL_WHATSAPP_NUMBER")
+        .ok()
+        .filter(|v| {
+            (10..=15).contains(&v.len())
+                && !v.starts_with('0')
+                && v.bytes().all(|b| b.is_ascii_digit())
+        })
         .ok_or_else(|| AppError::Conflict("Plant WhatsApp sender is not configured".into()))?;
     let id = owner_operational_whatsapp::create_challenge(&state.db, user.user_id).await?;
-    Ok(Json(json!({"command":format!("START PLANT ALERTS {id}"),"number":number,"expires_minutes":10})))
+    Ok(Json(
+        json!({"command":format!("START PLANT ALERTS {id}"),"number":number,"expires_minutes":10}),
+    ))
 }
 
 pub async fn owner_whatsapp_stop(
