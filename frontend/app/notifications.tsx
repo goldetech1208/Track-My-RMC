@@ -25,6 +25,8 @@ import { fonts, fontSize, radius, spacing } from "@/src/theme/tokens";
 type Feed = { unread: number; items: { id: string; event: string; title: string; body: string; read: boolean; created_at: string | null }[] };
 
 type OwnerWhatsApp = {
+  eligible: boolean;
+  registered_phone_suffix: string | null;
   enabled: boolean;
   delivery_worker_enabled: boolean;
   delivery: { pending: number; delivered: number; needs_review: number };
@@ -140,18 +142,19 @@ export default function Notifications() {
 
       <ScrollView contentContainerStyle={{ padding: spacing.lg, gap: spacing.md }} showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={false} onRefresh={() => { refetch(); if (isOwner) ownerAlerts.refetch(); }} tintColor={colors.brand} />}>
-        {isOwner && ownerAlerts.data ? (
+        {isOwner && ownerAlerts.data?.eligible ? (
           <Card style={{ gap: spacing.sm }}>
             <AppText variant="heading">Plant WhatsApp alerts</AppText>
             <AppText variant="bodyMuted">
               Receive orders, quotations, deliveries, payments and safety updates for your approved plants on your registered WhatsApp number.
             </AppText>
+            <AppText variant="caption">Registered owner mobile ending {ownerAlerts.data.registered_phone_suffix}</AppText>
             <AppText variant="label">{ownerAlerts.data.enabled ? "Mobile verified · Alerts enabled" : "Not enabled"}</AppText>
             {!ownerAlerts.data.delivery_worker_enabled ? <AppText variant="caption">Delivery is not yet activated by TrackMyRMC.</AppText> : null}
             {ownerAlerts.data.enabled ? (
               <Button label="Pause WhatsApp alerts" variant="outline" loading={waBusy} onPress={() => void stopOwnerAlerts()} />
             ) : (
-              <Button label="Verify mobile and enable" disabled={!ownerAlerts.data.delivery_worker_enabled} loading={waBusy} onPress={() => void startOwnerAlerts()} />
+              <Button label="Enable WhatsApp notifications" disabled={!ownerAlerts.data.delivery_worker_enabled} loading={waBusy} onPress={() => void startOwnerAlerts()} />
             )}
             <Button label="Refresh WhatsApp status" variant="outline" onPress={() => ownerAlerts.refetch()} />
             <AppText variant="caption">Delivered: {ownerAlerts.data.delivery.delivered} · Pending: {ownerAlerts.data.delivery.pending} · Needs review: {ownerAlerts.data.delivery.needs_review}</AppText>
