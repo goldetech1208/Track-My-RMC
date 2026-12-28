@@ -822,6 +822,7 @@ flags = (
     "PUSH_NOTIFICATIONS_ENABLED",
     "PLANT_OWNER_WELCOME_EMAIL_ENABLED",
     "PLANT_OWNER_WELCOME_WHATSAPP_ENABLED",
+    "OWNER_OPERATIONAL_WHATSAPP_ENABLED",
     "INDUSTRIAL_READ_ONLY_PILOT_ENABLED",
     "COMMERCIAL_LIVE_CHECKOUT_ENABLED",
     "COMMERCIAL_REGISTRATION_CHECKOUT_ENABLED",
@@ -867,6 +868,13 @@ if values["PLANT_OWNER_WELCOME_WHATSAPP_ENABLED"] == "true":
         sys.exit("Invalid owner welcome template language")
     values["PLANT_OWNER_WELCOME_WHATSAPP_TEMPLATE"] = name
     values["PLANT_OWNER_WELCOME_WHATSAPP_LOCALE"] = locale
+
+if values["OWNER_OPERATIONAL_WHATSAPP_ENABLED"] == "true":
+    import re
+    number = config.get("OWNER_OPERATIONAL_WHATSAPP_NUMBER", "")
+    if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]{9,14}", number):
+        sys.exit("Set the primary Meta sender public WhatsApp number in international digits")
+    values["OWNER_OPERATIONAL_WHATSAPP_NUMBER"] = number
 
 if values["PUSH_NOTIFICATIONS_ENABLED"] == "true":
     account = config.get("FCM_SERVICE_ACCOUNT_JSON")
