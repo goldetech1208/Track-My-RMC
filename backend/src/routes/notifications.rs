@@ -1,4 +1,9 @@
-use crate::{auth::AuthUser, error::AppError, state::AppState};
+use crate::{
+    auth::{middleware::check_role, AuthUser},
+    error::AppError,
+    services::owner_operational_whatsapp,
+    state::AppState,
+};
 use axum::{
     extract::{Path, Query, State},
     response::IntoResponse,
@@ -177,6 +182,39 @@ pub async fn unregister_device_token(
         "success": true,
         "unregistered": result.rows_affected() > 0
     })))
+}
+
+pub async fn owner_whatsapp_preference(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    check_role(&user, &["owner", "plant_owner"])?;
+    Ok(Json(owner_operational_whatsapp::preference(&state.db, user.user_id).await?))
+}
+
+pub async fn owner_whatsapp_start(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    check_role(&user, &["owner", "plant_owner"])?;
+    if !owner_operational_whatsapp::enabled() {
+        return Err(AppError::Conflict("Plant WhatsApp notifications are not yet available".into()));
+    }
+    let number = std::env::var("OWNER_OPERATIONAL_WHATSAPP_NUMBER").ok()
+        .filter(|v| (10..=15).contains(&v.len()) && !v.starts_with('0')
+            && v.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| AppError::Conflict("Plant WhatsApp sender is not configured".into()))?;
+    let id = owner_operational_whatsapp::create_challenge(&state.db, user.user_id).await?;
+    Ok(Json(json!({"command":format!("START PLANT ALERTS {id}"),"number":number,"expires_minutes":10})))
+}
+
+pub async fn owner_whatsapp_stop(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    check_role(&user, &["owner", "plant_owner"])?;
+    owner_operational_whatsapp::disable(&state.db, user.user_id).await?;
+    Ok(Json(json!({"enabled":false})))
 }
 
 #[cfg(test)]
