@@ -100,8 +100,8 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
   useEffect(()=>{setAccepted(false);},[data?.catalog_version,data?.terms_version,data?.pending?.id]);
   const context=data?.environment==="production" && data.plant_id===plantId &&
     data.tax_mode==="UNREGISTERED_APPROVED" && data.tax_minor===0 ? data : null;
-  const available=(p:Package)=>!p.sku.startsWith("PROMOTION_") ||
-    !context?.promotion_cycle.used_days.includes(Number(p.sku.replace("PROMOTION_","").replace("D","")));
+  // Promotions are hidden for new purchases; existing provider orders remain recoverable.
+  const available=(p:Package)=>!p.sku.startsWith("PROMOTION_") || p.sku===context?.pending?.sku || p.sku===retry.current?.sku;
   const selected=context?.packages.find(p=>p.sku===(context.pending?.sku||retry.current?.sku||sku))||context?.packages.find(available);
   const pending=context?.pending;
   const amount=pending?.amount_minor??retry.current?.amount??selected?.amount_minor;
@@ -178,8 +178,7 @@ function Checkout({ plantId, token }: { plantId: string; token: string }) {
       {context.other_pending?<AppText variant="bodyMuted">Another authorized payer has an unresolved order for this plant. Contact support before starting a new payment.</AppText>:null}
       {pending?<AppText variant="label">Existing order · {pending.status}</AppText>:null}
       {pending?<AppText variant="caption">Closing checkout does not cancel the provider order. Check or resume the same payment; contact support if you need to change the package.</AppText>:null}
-      <AppText variant="caption">Promotion cycle {context.promotion_cycle.cycle_number} · {context.promotion_cycle.used_days.length}/3 packages used</AppText>
-      {context.packages.map(p=><Pressable key={p.sku} accessibilityRole="radio"
+      {context.packages.filter(available).map(p=><Pressable key={p.sku} accessibilityRole="radio"
         accessibilityState={{checked:selected?.sku===p.sku,disabled:busy||!available(p)||!!pending||!!retry.current}}
         disabled={busy||!available(p)||!!pending||!!retry.current}
         onPress={()=>{setSku(p.sku);setAccepted(false);setResult(null);}}
