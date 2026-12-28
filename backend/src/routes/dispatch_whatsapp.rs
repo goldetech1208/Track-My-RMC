@@ -568,6 +568,11 @@ async fn process_verified_inbound(
         return Ok(());
     }
     let text = extract_inbound_command_text(inbound);
+    if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id) {
+        if let Some(from) = inbound["from"].as_str() {
+            crate::services::owner_operational_whatsapp::apply_inbound(&mut tx, from, text).await?;
+        }
+    }
     let phone = inbound["from"]
         .as_str()
         .filter(|_| is_marketing_stop(text))
@@ -758,6 +763,13 @@ pub async fn receive_meta_webhook(
                     fanout_provider_status(&state, sender_id, id, status).await;
                     if state.config.meta_whatsapp_phone_number_id.as_deref() == Some(sender_id) {
                         crate::services::central_operational_alerts::mark_provider_status(
+                            &state,
+                            id,
+                            status,
+                            notification["biz_opaque_callback_data"].as_str(),
+                        )
+                        .await?;
+                        crate::services::owner_operational_whatsapp::mark_provider_status(
                             &state,
                             id,
                             status,
