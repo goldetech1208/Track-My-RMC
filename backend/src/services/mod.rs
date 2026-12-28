@@ -14,6 +14,7 @@ pub mod native_domain_automation;
 pub mod native_rule_conditions;
 pub mod native_support_automation;
 pub mod order_service;
+pub mod owner_operational_whatsapp;
 pub mod otp_delivery;
 pub mod payroll_service;
 pub mod plant_owner_alert;
