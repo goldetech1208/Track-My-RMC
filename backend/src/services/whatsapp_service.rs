@@ -6,6 +6,7 @@ use tracing::{error, info};
 #[derive(Clone, Copy)]
 pub(crate) enum TemplateContract {
     ApprovedOnly,
+    OwnerOperational,
     StaticText,
     StaticImage,
     AppInvite,
@@ -71,6 +72,7 @@ fn static_template_contract(item: &Value, image: bool) -> bool {
 pub(crate) fn supports_template_contract(item: &Value, contract: TemplateContract) -> bool {
     match contract {
         TemplateContract::ApprovedOnly => true,
+        TemplateContract::OwnerOperational => super::owner_operational_whatsapp::template_contract(item),
         TemplateContract::AppInvite => {
             const PLAY_URL: &str =
                 "https://play.google.com/store/apps/details?id=com.trackmyrmc.concreteking";
