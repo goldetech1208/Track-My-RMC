@@ -1872,7 +1872,7 @@ async fn bulk_onboarding_previews_and_commits_only_ready_rows(db: PgPool) {
     .fetch_one(&db)
     .await
     .unwrap();
-    assert_eq!(intake, "RFQ_ONLY");
+    assert_eq!(intake, "DIRECT");
     assert_eq!(welcome, "PENDING");
 
     let staff = json!({"rows":[{
