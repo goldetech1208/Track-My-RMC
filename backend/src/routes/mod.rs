@@ -439,6 +439,18 @@ pub fn build_app_router(state: AppState) -> Router {
         // --- User-scoped notifications and push-token registration ---
         .route("/api/notifications", get(notifications::list_notifications))
         .route(
+            "/api/notifications/owner-whatsapp",
+            get(notifications::owner_whatsapp_preference),
+        )
+        .route(
+            "/api/notifications/owner-whatsapp/start",
+            post(notifications::owner_whatsapp_start),
+        )
+        .route(
+            "/api/notifications/owner-whatsapp/stop",
+            post(notifications::owner_whatsapp_stop),
+        )
+        .route(
             "/api/notifications/read-all",
             post(notifications::mark_all_read),
         )
