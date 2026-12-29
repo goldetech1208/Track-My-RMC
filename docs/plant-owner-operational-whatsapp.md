@@ -13,9 +13,27 @@ This is a separate one-to-one Utility channel. It never targets the central oper
 New direct orders, provisional and review requests, order status/cancellation, quotations, load dispatch/arrival/delivery, issued invoices, recorded payments and paid order transitions, plant safety incidents, subsequent onboarding approval, subscription status and a three-day renewal reminder. In-app welcome and optional welcome WhatsApp remain separate. A ledger entry and order payment confirmation are separate business events. No historical notification backfill. Synthetic Play reviewer records are excluded.
 
 ## Release checklist (not production changes)
-- Create and approve the English (US) Utility template in the **primary WABA**, name `trackmyrmc_owner_plant_update`, body exactly:
-  `TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.`
-  Use positional variables, body only, examples: "Example RMC", "New customer order", "RMC-EXAMPLE-001". No header, footer, buttons or other components.
+- The primary production WABA returned `APPROVED`, `UTILITY`, `en_US` for `trackmyrmc_owner_plant_update` on 29 December 2026. Verify again before activation. Its exact approved body is:
+
+  ```text
+  *🏭 TrackMyRMC | Plant Operations Update*
+  
+  Dear Plant Owner,
+  
+  A new operational update has been recorded for your registered RMC plant.
+  
+  *Plant:* {{1}}
+  *Activity:* {{2}}
+  *Reference ID:* {{3}}
+  
+  Please open your TrackMyRMC Plant Owner Dashboard to review the complete details and take the necessary action.
+  
+  This is an automated service notification regarding your registered plant.
+  
+  *TrackMyRMC — Digital Plant Management*
+  ```
+
+  Positional variables are plant name, activity, reference ID. Examples: "ABC RMC Plant", "New customer order", "RMC-EXAMPLE-001". Body only; no header, footer, buttons or other components.
 - In the existing deployment app secret, set `OWNER_OPERATIONAL_WHATSAPP_ENABLED=true` and `OWNER_OPERATIONAL_WHATSAPP_NUMBER` to the primary sender's public international digits (not its Meta phone-number ID). Default is false. Keep existing Meta token and verified webhook configuration. Check actual primary sender number and template approval before activation.
 - Run formatting, backend PostgreSQL and frontend CI, verify migration ordering, and follow existing protected branch and AWS deployment approval.
 - With a consenting test owner, validate one real event at a time, including signed delivered/read receipt. No automatic retry of ambiguous POST; only proven HTTP 429 gets bounded retries. Failed/uncertain are visible to owner in-app; transactions are not changed.
