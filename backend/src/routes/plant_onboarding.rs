@@ -1276,6 +1276,72 @@ mod tests {
         assert!(checked_place_id("../other").is_err());
     }
 
+    #[sqlx::test]
+    async fn admin_attested_consent_is_number_bound_and_cannot_override_pause(db: sqlx::PgPool) {
+        let admin_id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+             VALUES('919000000099','test-only','Admin','central_admin') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let owner: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+             VALUES('919000000001','test-only','Owner','owner') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let plant: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone)
+             VALUES($1,'Test','TEST',19,73,'Test','Test','Test','0','0') RETURNING id",
+        )
+        .bind(owner)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
+             VALUES('Test','Test',19,73,'APPROVED',$1)",
+        )
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+        let admin = crate::auth::control_center::WebAdmin {
+            user: crate::auth::AuthUser {
+                user_id: admin_id,
+                role: "central_admin".into(),
+                phone: "919000000099".into(),
+                email: None,
+            },
+            permissions: vec![],
+            token_hash: String::new(),
+        };
+        let mut tx = db.begin().await.unwrap();
+        assert!(!super::record_admin_operational_consent(
+            &mut tx, &admin, plant, "919000000002", "Owner authorized alerts",
+        )
+        .await
+        .unwrap());
+        assert!(super::record_admin_operational_consent(
+            &mut tx, &admin, plant, "919000000001", "Owner authorized alerts",
+        )
+        .await
+        .unwrap());
+        tx.commit().await.unwrap();
+        crate::services::owner_operational_whatsapp::disable(&db, owner)
+            .await
+            .unwrap();
+        let mut tx = db.begin().await.unwrap();
+        assert!(!super::record_admin_operational_consent(
+            &mut tx, &admin, plant, "919000000001", "Owner authorized alerts",
+        )
+        .await
+        .unwrap());
+        tx.commit().await.unwrap();
+    }
+
     #[test]
     fn normalizes_onboarding_identifiers() {
         assert_eq!(
@@ -1311,8 +1377,7 @@ mod tests {
         )
         .bind(admin.user_id)
         .bind(plant.to_string())
-        .bind(json!({"owner_id":owner,"source":"admin_attested","reason":reason,
-            "phone_suffix":phone.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>()}))
+        .bind(json!({"owner_id":owner,"source":"admin_attested","reason":reason}))
         .execute(&mut **tx)
         .await?;
     }
