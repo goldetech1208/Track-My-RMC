@@ -12,6 +12,9 @@ This is a separate one-to-one Utility channel. It never targets the central oper
 ## Event coverage
 New direct orders, provisional and review requests, order status/cancellation, quotations, load dispatch/arrival/delivery, issued invoices, recorded payments and paid order transitions, plant safety incidents, subsequent onboarding approval, subscription status and a three-day renewal reminder. In-app welcome and optional welcome WhatsApp remain separate. A ledger entry and order payment confirmation are separate business events. No historical notification backfill. Synthetic Play reviewer records are excluded.
 
+## Routing precedence
+Active approved plants with an active owner account receive normal direct orders, provisional requests and quotation alerts in the owner channel only. Central Admin does not receive those routine alerts, even if the plant owner has not enabled WhatsApp; existing in-app owner and permitted staff notifications remain available. Central Admin continues to receive unlisted supplier enquiries, explicit admin-review requests, onboarding and other independent central workflows. Pending central alerts for owner-routed records are suppressed; no previously submitted message is recalled or replayed to an owner.
+
 ## Release checklist (not production changes)
 - The primary production WABA returned `APPROVED`, `UTILITY`, `en_US` for `trackmyrmc_owner_plant_update` on 29 December 2026. Verify again before activation. Its exact approved body is:
 
