@@ -28,7 +28,7 @@ type RecordItem = {
   cube_7d_date?: string; cube_28d_date?: string; checklist: Record<string, boolean>; notes?: string;
   record_type: string; created_at: string;
 };
-const GRADES = ["M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60"];
+const GRADES = ["M7.5", "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60", "M65", "M70", "M75", "M80"];
 const CHECKS = [
   ["challan", "Challan, plant, grade and ordered quantity checked"],
   ["tm", "Transit mixer number and visible condition checked"],

@@ -52,13 +52,11 @@ pub(crate) fn detect_language(raw: &str) -> &'static str {
 }
 
 fn parse_grade_token(token: &str) -> Option<String> {
-    let rest = token.strip_prefix('m')?;
-    let num = rest.parse::<u16>().ok()?;
-    if matches!(num, 10 | 15 | 20 | 25 | 30 | 35 | 40 | 45 | 50 | 55 | 60) {
-        Some(format!("M{num}"))
-    } else {
-        None
-    }
+    token.strip_prefix('m')?;
+    let grade = token.to_ascii_uppercase();
+    crate::services::customer_order::STANDARD_CONCRETE_GRADES
+        .contains(&grade.as_str())
+        .then_some(grade)
 }
 
 fn parse_inline_quantity(token: &str) -> Option<f64> {
@@ -91,7 +89,7 @@ pub(crate) fn parse_rmc_order_text(raw: &str) -> ExtractedRmcOrder {
         .map(str::to_string)
         .collect();
 
-    // Detect concrete grade (M10..M60 in 5 MPa steps, e.g. M20, M25, M30, M35, M40).
+    // Detect concrete grade (M7.5 through M80, using the standard grade catalogue).
     let grade = tokens.iter().find_map(|token| parse_grade_token(token));
 
     // Detect quantity in m3 / cum / cubic meter.

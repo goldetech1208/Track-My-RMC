@@ -81,11 +81,7 @@ pub async fn issue(
     }
     let quantity = decimal(payload.quantity_m3, "Quantity")?;
     let grade = super::customer_order::canonical_grade(&payload.grade);
-    if ![
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&grade.strip_suffix("PILE").unwrap_or(&grade))
-    {
+    if !super::customer_order::supports_concrete_grade(&grade) {
         return Err(AppError::BadRequest("Unsupported grade".into()));
     }
     let rate = decimal(payload.rate_per_m3, "Rate")?;
@@ -171,11 +167,7 @@ pub async fn request(
         ));
     }
     let grade = super::customer_order::canonical_grade(&payload.grade);
-    if ![
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&grade.strip_suffix("PILE").unwrap_or(&grade))
-    {
+    if !super::customer_order::supports_concrete_grade(&grade) {
         return Err(AppError::BadRequest("Unsupported grade".into()));
     }
     if payload.notes.as_ref().is_some_and(|s| s.len() > 2000) {

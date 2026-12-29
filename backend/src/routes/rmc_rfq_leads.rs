@@ -90,11 +90,7 @@ pub(super) fn validate_requirements(input: &NewRmcRfq) -> Result<(), AppError> {
         ));
     }
     let grade = crate::services::customer_order::canonical_grade(&input.grade);
-    if ![
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&grade.strip_suffix("PILE").unwrap_or(&grade))
-    {
+    if !crate::services::customer_order::supports_concrete_grade(&grade) {
         return Err(AppError::BadRequest("Unsupported concrete grade".into()));
     }
     if !input.quantity_m3.is_finite()
@@ -564,6 +560,10 @@ mod tests {
         lead.site_contact_phone = "9876543210".into();
         lead.grade = "M999".into();
         assert!(validate(&lead).is_err());
+        lead.grade = "M7.5".into();
+        assert!(validate(&lead).is_ok());
+        lead.grade = "M80".into();
+        assert!(validate(&lead).is_ok());
         lead.grade = "M25".into();
         lead.quantity_m3 = 0.0;
         assert!(validate(&lead).is_err());

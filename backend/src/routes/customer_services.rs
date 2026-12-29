@@ -182,11 +182,7 @@ fn positive_number(value: f64, label: &str, maximum: f64) -> Result<f64, AppErro
 fn bulk_concrete_details(grade: &str, quantity_m3: f64) -> Result<Value, AppError> {
     let grade = field(grade, "Concrete grade", 2, 12)?;
     let grade = crate::services::customer_order::canonical_grade(&grade);
-    if ![
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&grade.as_str())
-    {
+    if !crate::services::customer_order::STANDARD_CONCRETE_GRADES.contains(&grade.as_str()) {
         return Err(AppError::BadRequest("Unsupported concrete grade".into()));
     }
     let quantity_m3 = positive_number(quantity_m3, "Quantity (m³)", 10_000.0)?;

@@ -226,7 +226,7 @@ pub async fn compare_plants(
 pub async fn get_grades() -> impl IntoResponse {
     Json(json!({
         "success": true,
-        "grades": ["M-10", "M-15", "M-20", "M-25", "M-30", "M-35", "M-40", "M-45"]
+        "grades": crate::services::customer_order::STANDARD_CONCRETE_GRADES
     }))
 }
 

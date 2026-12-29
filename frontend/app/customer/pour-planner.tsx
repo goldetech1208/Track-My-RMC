@@ -18,7 +18,7 @@ import { useGet } from "@/src/hooks/useApi";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { fonts, fontSize, radius, spacing } from "@/src/theme/tokens";
 
-const GRADES = ["M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60"];
+const GRADES = ["M7.5", "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60", "M65", "M70", "M75", "M80"];
 const CAPACITIES = [6, 7, 8, 10];
 type Site = { id: string; name: string; address: string };
 type Load = { load_number: number; quantity_m3: number; suggested_arrival: string };
