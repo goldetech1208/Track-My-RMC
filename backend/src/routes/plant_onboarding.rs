@@ -1288,12 +1288,11 @@ pub(crate) async fn admin_onboard_in_tx(
     )
     .await?;
     if body.operational_whatsapp {
-        let plant: Uuid = sqlx::query_scalar(
-            "SELECT plant_id FROM plant_listing_requests WHERE id=$1",
-        )
-        .bind(request_id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let plant: Uuid =
+            sqlx::query_scalar("SELECT plant_id FROM plant_listing_requests WHERE id=$1")
+                .bind(request_id)
+                .fetch_one(&mut **tx)
+                .await?;
         let enabled = record_admin_operational_consent(tx, admin, plant, &mobile, &why).await?;
         result.0["operational_whatsapp_enabled"] = json!(enabled);
     }
