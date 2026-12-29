@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-pub const TEMPLATE_BODY: &str = "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.";
+pub const TEMPLATE_BODY: &str =
+    "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.";
 
 pub fn enabled() -> bool {
     std::env::var("OWNER_OPERATIONAL_WHATSAPP_ENABLED")
@@ -106,7 +107,9 @@ pub async fn preference(db: &PgPool, owner: Uuid) -> Result<Value, AppError> {
     .bind(owner)
     .fetch_one(db)
     .await?;
-    Ok(json!({"eligible":registered_suffix.is_some(),"registered_phone_suffix":registered_suffix,"enabled":active,"delivery_worker_enabled":enabled(),"delivery":counts}))
+    Ok(
+        json!({"eligible":registered_suffix.is_some(),"registered_phone_suffix":registered_suffix,"enabled":active,"delivery_worker_enabled":enabled(),"delivery":counts}),
+    )
 }
 
 pub async fn create_challenge(db: &PgPool, owner: Uuid) -> Result<Uuid, AppError> {
@@ -395,12 +398,14 @@ mod tests {
         .await
         .unwrap();
         if approved {
-            sqlx::query("INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
-                         VALUES('Test','Test',19,73,'APPROVED',$1)")
-                .bind(plant)
-                .execute(db)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
+                         VALUES('Test','Test',19,73,'APPROVED',$1)",
+            )
+            .bind(plant)
+            .execute(db)
+            .await
+            .unwrap();
         }
         (owner, plant)
     }
@@ -447,14 +452,26 @@ mod tests {
         invoice(&db, other_plant, "OTHER").await;
         assert_eq!(counts(&db, plant).await, 1);
         assert_eq!(counts(&db, other_plant).await, 0);
-        let recipient: Uuid = sqlx::query_scalar("SELECT owner_id FROM plant_owner_whatsapp_outbox WHERE plant_id=$1")
-            .bind(plant).fetch_one(&db).await.unwrap();
+        let recipient: Uuid = sqlx::query_scalar(
+            "SELECT owner_id FROM plant_owner_whatsapp_outbox WHERE plant_id=$1",
+        )
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert_eq!(recipient, owner);
         let (source, entity, event, reference): (String, Uuid, String, String) = sqlx::query_as(
             "SELECT source,entity_id,event,reference FROM plant_owner_whatsapp_outbox WHERE plant_id=$1"
         ).bind(plant).fetch_one(&db).await.unwrap();
         sqlx::query("SELECT enqueue_plant_owner_whatsapp($1,$2,$3,$4,$5)")
-            .bind(plant).bind(source).bind(entity).bind(event).bind(reference).execute(&db).await.unwrap();
+            .bind(plant)
+            .bind(source)
+            .bind(entity)
+            .bind(event)
+            .bind(reference)
+            .execute(&db)
+            .await
+            .unwrap();
         assert_eq!(counts(&db, plant).await, 1);
         // A consumed challenge cannot enable again after an explicit STOP.
         inbound(&db, "919000000001", "STOP PLANT ALERTS").await;
@@ -462,21 +479,40 @@ mod tests {
         invoice(&db, plant, "STOPPED").await;
         assert_eq!(counts(&db, plant).await, 1);
         let challenge = create_challenge(&db, owner).await.unwrap();
-        inbound(&db, "919000000001", &format!("START PLANT ALERTS {challenge}")).await;
+        inbound(
+            &db,
+            "919000000001",
+            &format!("START PLANT ALERTS {challenge}"),
+        )
+        .await;
         sqlx::query("UPDATE users SET phone='919000000004' WHERE id=$1")
-            .bind(owner).execute(&db).await.unwrap();
+            .bind(owner)
+            .execute(&db)
+            .await
+            .unwrap();
         invoice(&db, plant, "CHANGED").await;
         assert_eq!(counts(&db, plant).await, 1);
         let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM plant_owner_whatsapp_eligible WHERE owner_id IN ($1,$2))"
-        ).bind(owner).bind(other).fetch_one(&db).await.unwrap();
+            "SELECT EXISTS(SELECT 1 FROM plant_owner_whatsapp_eligible WHERE owner_id IN ($1,$2))",
+        )
+        .bind(owner)
+        .bind(other)
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert!(!active);
     }
 
     #[test]
     fn owner_template_must_have_exact_utility_body() {
-        assert!(template_contract(&json!({"components":[{"type":"BODY","text":TEMPLATE_BODY}]})));
-        assert!(!template_contract(&json!({"components":[{"type":"BODY","text":"Wrong {{1}}"}]})));
-        assert!(!template_contract(&json!({"components":[{"type":"BODY","text":TEMPLATE_BODY},{"type":"HEADER","format":"IMAGE"}]})));
+        assert!(template_contract(
+            &json!({"components":[{"type":"BODY","text":TEMPLATE_BODY}]})
+        ));
+        assert!(!template_contract(
+            &json!({"components":[{"type":"BODY","text":"Wrong {{1}}"}]})
+        ));
+        assert!(!template_contract(
+            &json!({"components":[{"type":"BODY","text":TEMPLATE_BODY},{"type":"HEADER","format":"IMAGE"}]})
+        ));
     }
 }
