@@ -853,6 +853,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(provisional_requests::submit),
         )
         .route(
+            "/api/customer/order-drafts/:id/direct-request",
+            post(provisional_requests::submit_direct),
+        )
+        .route(
             "/api/owner/provisional-requests",
             get(provisional_requests::owner_list),
         )

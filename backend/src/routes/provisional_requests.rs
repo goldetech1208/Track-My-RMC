@@ -27,7 +27,29 @@ pub async fn submit(
     user: AuthUser,
     Path(draft_id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
+    submit_request(state, user, draft_id, false).await
+}
+
+pub async fn submit_direct(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(draft_id): Path<Uuid>,
+) -> Result<Json<Value>, AppError> {
+    submit_request(state, user, draft_id, true).await
+}
+
+async fn submit_request(
+    state: AppState,
+    user: AuthUser,
+    draft_id: Uuid,
+    direct: bool,
+) -> Result<Json<Value>, AppError> {
     check_role(&user, &["customer"])?;
+    let status = if direct {
+        "PENDING_PRICING"
+    } else {
+        "PENDING_KYC"
+    };
     let mut tx = state.db.begin().await?;
     let snapshot: Value = sqlx::query_scalar("SELECT d.form FROM customer_order_drafts d JOIN users u ON u.id=d.customer_id AND u.is_active AND u.role='customer' WHERE d.id=$1 AND d.customer_id=$2 FOR UPDATE OF d")
         .bind(draft_id).bind(user.user_id).fetch_optional(&mut *tx).await?
@@ -88,26 +110,67 @@ pub async fn submit(
             ));
         }
     }
-    let plant = sqlx::query("SELECT p.owner_id FROM rmc_plants p WHERE p.id=$1 AND p.is_active AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED') AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c WHERE c.plant_id=p.id AND (NOT c.discovery_visible OR c.order_intake_mode NOT IN ('DIRECT','RFQ_ONLY'))) AND NOT EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x WHERE x.place_id=p.google_place_id AND NOT x.is_visible) FOR SHARE")
-        .bind(plant_id).fetch_optional(&mut *tx).await?
+    if direct {
+        sqlx::query("SELECT user_id FROM user_profiles WHERE user_id=$1 FOR UPDATE")
+            .bind(user.user_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let verified: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u JOIN user_profiles p ON p.user_id=u.id WHERE u.id=$1 AND u.is_active AND u.role='customer' AND lower(p.kyc_status)='verified' AND trim(COALESCE(u.phone,''))<>'' AND trim(COALESCE(p.verified_name,''))<>'' AND lower(regexp_replace(trim(p.verified_name),'[[:space:]]+',' ','g'))=lower(regexp_replace(trim(u.full_name),'[[:space:]]+',' ','g')))")
+            .bind(user.user_id).fetch_one(&mut *tx).await?;
+        if !verified {
+            return Err(AppError::Forbidden("KYC_REQUIRED".into()));
+        }
+        if crate::routes::digilocker_kyc::live_approval_required() {
+            let approved: bool =
+                sqlx::query_scalar(crate::routes::digilocker_kyc::LIVE_APPROVAL_SQL)
+                    .bind(user.user_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if !approved {
+                return Err(AppError::Forbidden("KYC_REQUIRED".into()));
+            }
+        }
+        if form.quotation_id.is_some() {
+            return Err(AppError::BadRequest(
+                "Use the accepted quotation order flow for a quoted order".into(),
+            ));
+        }
+    }
+    let plant = sqlx::query("SELECT p.owner_id FROM rmc_plants p WHERE p.id=$1 AND p.is_active AND EXISTS(SELECT 1 FROM plant_listing_requests r WHERE r.plant_id=p.id AND r.status='APPROVED') AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c WHERE c.plant_id=p.id AND (NOT c.discovery_visible OR (c.order_intake_mode NOT IN ('DIRECT','RFQ_ONLY') OR ($2 AND c.order_intake_mode<>'DIRECT')))) AND NOT EXISTS(SELECT 1 FROM google_plant_visibility_exclusions x WHERE x.place_id=p.google_place_id AND NOT x.is_visible) FOR SHARE")
+        .bind(plant_id).bind(direct).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::Conflict("This plant is not accepting provisional requests".into()))?;
     if let Some(row) = sqlx::query("SELECT id,snapshot,status,expires_at>NOW() AS current FROM customer_provisional_requests WHERE customer_id=$1 AND draft_id=$2")
         .bind(user.user_id).bind(draft_id).fetch_optional(&mut *tx).await? {
-        if row.get::<Value,_>("snapshot") != snapshot || row.get::<String,_>("status") != "PENDING_KYC" || !row.get::<bool,_>("current") {
+        if row.get::<Value,_>("snapshot") != snapshot || row.get::<String,_>("status") != status || !row.get::<bool,_>("current") {
             return Err(AppError::Conflict("This request was already sent or expired. Save a new draft for a new request.".into()));
         }
         let id: Uuid = row.get("id");
         tx.commit().await?;
-        return Ok(Json(json!({"id":id,"status":"PENDING_KYC"})));
+        return Ok(Json(json!({"id":id,"status":status})));
     }
-    let id: Uuid = sqlx::query_scalar("INSERT INTO customer_provisional_requests(customer_id,draft_id,plant_id,snapshot,expires_at) VALUES($1,$2,$3,$4,NOW()+make_interval(hours => $5::int)) RETURNING id")
-        .bind(user.user_id).bind(draft_id).bind(plant_id).bind(snapshot).bind(request_ttl_hours() as i32).fetch_one(&mut *tx).await?;
-    sqlx::query("INSERT INTO notifications(user_id,title,body,notification_type,reference_id) VALUES($1,'Provisional request sent','Your request is nonbinding. Complete verification and review the details before placing an order.','provisional_request',$2),($3,'New provisional request','A customer sent a nonbinding request for your plant.','provisional_request',$2)")
-        .bind(user.user_id).bind(id.to_string()).bind(plant.get::<Uuid,_>("owner_id")).execute(&mut *tx).await?;
+    let id: Uuid = sqlx::query_scalar("INSERT INTO customer_provisional_requests(customer_id,draft_id,plant_id,snapshot,expires_at,status) VALUES($1,$2,$3,$4,NOW()+make_interval(hours => $5::int),$6) RETURNING id")
+        .bind(user.user_id).bind(draft_id).bind(plant_id).bind(snapshot).bind(request_ttl_hours() as i32).bind(status).fetch_one(&mut *tx).await?;
+    let (customer_title, customer_body, owner_title, owner_body) = if direct {
+        (
+            "Order request sent",
+            "Your plant received your order request. Discuss pricing privately before confirming.",
+            "New direct order request",
+            "A verified customer sent a direct order request. Review the details and agree pricing privately.",
+        )
+    } else {
+        (
+            "Provisional request sent",
+            "Your request is nonbinding. Complete verification and review the details before placing an order.",
+            "New provisional request",
+            "A customer sent a nonbinding request for your plant.",
+        )
+    };
+    sqlx::query("INSERT INTO notifications(user_id,title,body,notification_type,reference_id) VALUES($1,$4,$5,'provisional_request',$2),($3,$6,$7,'provisional_request',$2)")
+        .bind(user.user_id).bind(id.to_string()).bind(plant.get::<Uuid,_>("owner_id")).bind(customer_title).bind(customer_body).bind(owner_title).bind(owner_body).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata) VALUES($1,'provisional_request.submit','provisional_request',$2,$3)")
         .bind(user.user_id).bind(id.to_string()).bind(json!({"plant_id":plant_id})).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Json(json!({"id":id,"status":"PENDING_KYC"})))
+    Ok(Json(json!({"id":id,"status":status})))
 }
 
 #[derive(Deserialize)]
@@ -121,7 +184,7 @@ pub async fn owner_list(
     Query(query): Query<OwnerPlantQuery>,
 ) -> Result<Json<Value>, AppError> {
     check_role(&user, &["owner", "plant_owner"])?;
-    let requests: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'plant_name',p.name,'site_name',r.snapshot->>'site_name','address',r.snapshot->>'address','contact',r.snapshot->>'contact','mobile',r.snapshot->>'mobile','grade',r.snapshot->>'grade','quantity',r.snapshot->>'quantity','date',r.snapshot->>'date','time',r.snapshot->>'time','pump_required',r.snapshot->'pump_required','notes',r.snapshot->>'notes','plant_response',r.plant_response,'expires_at',r.expires_at) FROM customer_provisional_requests r JOIN rmc_plants p ON p.id=r.plant_id WHERE p.owner_id=$1 AND p.is_active AND ($2::uuid IS NULL OR p.id=$2) AND r.status='PENDING_KYC' AND r.expires_at>NOW() AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c WHERE c.plant_id=p.id AND c.order_intake_mode NOT IN ('DIRECT','RFQ_ONLY')) ORDER BY r.created_at DESC LIMIT 100")
+    let requests: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'status',r.status,'private_price',r.private_price,'plant_name',p.name,'site_name',r.snapshot->>'site_name','address',r.snapshot->>'address','contact',r.snapshot->>'contact','mobile',r.snapshot->>'mobile','grade',r.snapshot->>'grade','quantity',r.snapshot->>'quantity','date',r.snapshot->>'date','time',r.snapshot->>'time','pump_required',r.snapshot->'pump_required','notes',r.snapshot->>'notes','plant_response',r.plant_response,'expires_at',r.expires_at) FROM customer_provisional_requests r JOIN rmc_plants p ON p.id=r.plant_id WHERE p.owner_id=$1 AND p.is_active AND ($2::uuid IS NULL OR p.id=$2) AND r.status IN ('PENDING_KYC','PENDING_PRICING') AND r.expires_at>NOW() AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c WHERE c.plant_id=p.id AND c.order_intake_mode NOT IN ('DIRECT','RFQ_ONLY')) ORDER BY r.created_at DESC LIMIT 100")
         .bind(user.user_id).bind(query.plant_id).fetch_all(&state.db).await?;
     Ok(Json(json!({"requests":requests})))
 }
@@ -130,6 +193,47 @@ pub async fn owner_list(
 #[serde(deny_unknown_fields)]
 pub struct Response {
     message: String,
+    private_price: Option<PrivatePrice>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivatePrice {
+    rate_per_m3: String,
+    gst_rate: String,
+    transport_amount: String,
+    pumping_amount: String,
+}
+
+impl PrivatePrice {
+    fn validate(&self) -> Result<(), AppError> {
+        use bigdecimal::BigDecimal;
+        for (value, minimum, maximum) in [
+            (&self.rate_per_m3, 0.01, 1_000_000.0),
+            (&self.gst_rate, 0.0, 100.0),
+            (&self.transport_amount, 0.0, 10_000_000.0),
+            (&self.pumping_amount, 0.0, 10_000_000.0),
+        ] {
+            if value.len() > 20 || !value.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                return Err(AppError::BadRequest(
+                    "Enter valid private price amounts (maximum two decimals)".into(),
+                ));
+            }
+            let parsed = value.parse::<BigDecimal>().ok();
+            let number = value.parse::<f64>().unwrap_or(f64::NAN);
+            if value.len() > 20
+                || !number.is_finite()
+                || number < minimum
+                || number > maximum
+                || parsed.is_none_or(|v| v.round(2) != v)
+            {
+                return Err(AppError::BadRequest(
+                    "Enter valid private price amounts (maximum two decimals)".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub async fn respond(
@@ -146,11 +250,24 @@ pub async fn respond(
         ));
     }
     let mut tx = state.db.begin().await?;
-    let row = sqlx::query("SELECT r.customer_id,r.plant_response FROM customer_provisional_requests r JOIN rmc_plants p ON p.id=r.plant_id WHERE r.id=$1 AND p.owner_id=$2 AND p.is_active AND r.status='PENDING_KYC' AND r.expires_at>NOW() AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c WHERE c.plant_id=p.id AND c.order_intake_mode NOT IN ('DIRECT','RFQ_ONLY')) FOR UPDATE OF r")
+    let row = sqlx::query("SELECT r.customer_id,r.plant_response,r.status,r.private_price FROM customer_provisional_requests r JOIN rmc_plants p ON p.id=r.plant_id WHERE r.id=$1 AND p.owner_id=$2 AND p.is_active AND r.status IN ('PENDING_KYC','PENDING_PRICING') AND r.expires_at>NOW() AND NOT EXISTS(SELECT 1 FROM plant_admin_controls c WHERE c.plant_id=p.id AND c.order_intake_mode NOT IN ('DIRECT','RFQ_ONLY')) FOR UPDATE OF r")
         .bind(id).bind(user.user_id).fetch_optional(&mut *tx).await?
         .ok_or_else(|| AppError::NotFound("Provisional request not available".into()))?;
-    if row.get::<Option<String>, _>("plant_response").as_deref() != Some(message) {
-        sqlx::query("UPDATE customer_provisional_requests SET plant_response=$2,updated_at=NOW() WHERE id=$1").bind(id).bind(message).execute(&mut *tx).await?;
+    let price = if let Some(price) = input.private_price {
+        if row.get::<String, _>("status") != "PENDING_PRICING" {
+            return Err(AppError::BadRequest(
+                "Private pricing is only available for direct order requests".into(),
+            ));
+        }
+        price.validate()?;
+        Some(json!(price))
+    } else {
+        row.get::<Option<Value>, _>("private_price")
+    };
+    if row.get::<Option<String>, _>("plant_response").as_deref() != Some(message)
+        || row.get::<Option<Value>, _>("private_price") != price
+    {
+        sqlx::query("UPDATE customer_provisional_requests SET plant_response=$2,private_price=$3,updated_at=NOW() WHERE id=$1").bind(id).bind(message).bind(price).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO notifications(user_id,title,body,notification_type,reference_id) VALUES($1,'Plant response received','The plant responded to your nonbinding request. Open My Orders to review it.','provisional_response',$2)")
             .bind(row.get::<Uuid,_>("customer_id")).bind(id.to_string()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO audit_logs(user_id,action,resource_type,resource_id) VALUES($1,'provisional_request.respond','provisional_request',$2)")

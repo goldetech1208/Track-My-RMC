@@ -3186,3 +3186,101 @@ async fn owner_business_summary_scopes_records_by_plant_period_and_role(db: PgPo
         StatusCode::FORBIDDEN
     );
 }
+
+// Direct intake must not require a public rate, or create a financial order.
+#[sqlx::test]
+async fn verified_customer_can_submit_order_without_a_rate_card(db: PgPool) {
+    let (state, app, customer, plant, token) = fixture(&db).await;
+    sqlx::query("DELETE FROM plant_rate_cards WHERE plant_id=$1")
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+    let date = (chrono::Utc::now().date_naive() + chrono::Duration::days(1)).to_string();
+    let form = json!({"plant_id":plant.to_string(),"grade":"M25","quantity":"6","date":date,"time":"10:00","site_name":"Site","address":"Manual address","contact":"Site Contact","mobile":"9876543210","notes":"","payment_mode":"ON_DELIVERY","quotation_id":null,"site_id":null,"lat":null,"lng":null,"pump_required":false});
+    let (_, draft) = call(
+        &app,
+        "/api/customer/order-drafts",
+        Some(json!({"form":form})),
+        &token,
+    )
+    .await;
+    let draft_id = draft["id"].as_str().unwrap();
+    let path = format!("/api/customer/order-drafts/{draft_id}/direct-request");
+    let (status, request) = call(&app, &path, Some(json!({})), &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(request["status"], "PENDING_PRICING");
+    let (_, repeated) = call(&app, &path, Some(json!({})), &token).await;
+    assert_eq!(request["id"], repeated["id"]);
+    let request_id = request["id"].as_str().unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM orders WHERE customer_id=$1")
+            .bind(customer)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1")
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let owner_token =
+        generate_token(owner, "owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    let (_, listed) = call(&app, "/api/owner/provisional-requests", None, &owner_token).await;
+    assert_eq!(listed["requests"][0]["id"], request["id"]);
+    let respond_path = format!("/api/owner/provisional-requests/{request_id}/respond");
+    let price = json!({"message":"Agreed private rate","private_price":{"rate_per_m3":"5000","gst_rate":"18","transport_amount":"0","pumping_amount":"0"}});
+    let other = identity(&db, "owner").await;
+    let other_token =
+        generate_token(other, "owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    assert_eq!(
+        call(&app, &respond_path, Some(price.clone()), &other_token)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, &respond_path, Some(price), &owner_token)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (_, restored) = call(
+        &app,
+        &format!("/api/customer/order-drafts/{draft_id}"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(restored["private_price"]["rate_per_m3"], "5000");
+    assert_eq!(restored["provisional_status"], "PENDING_PRICING");
+    let mut req = order(plant, "direct-private-price-confirmation");
+    req["provisional_request_id"] = json!(request_id);
+    let (status, intent) = call(
+        &app,
+        "/api/assistant/orders/prepare",
+        Some(json!({"order":req})),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{intent}");
+    let (status, placed) = call(
+        &app,
+        "/api/assistant/orders/confirm",
+        Some(json!({"intent_token":intent["intent_token"],"confirmed":true})),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+    assert_eq!(placed["order"]["status"], "pending");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM plant_rate_cards WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+}

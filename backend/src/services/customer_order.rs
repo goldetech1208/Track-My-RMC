@@ -254,18 +254,46 @@ async fn validate(
             return Err(AppError::Conflict("VERIFIED_MOBILE_REQUIRED".into()));
         }
     }
+    let mut private_price: Option<Value> = None;
+    let mut private_snapshot: Option<Value> = None;
     if let Some(id) = req.provisional_request_id {
         if req.save_draft {
             return Err(AppError::BadRequest(
                 "A provisional request cannot be submitted as an order draft".into(),
             ));
         }
-        let permitted: Option<Uuid> = sqlx::query_scalar("SELECT id FROM customer_provisional_requests WHERE id=$1 AND customer_id=$2 AND plant_id=$3 AND status='PENDING_KYC' AND expires_at>NOW() FOR UPDATE")
-            .bind(id).bind(customer).bind(req.plant_id).fetch_optional(&mut *conn).await?;
-        if permitted.is_none() {
-            return Err(AppError::Conflict(
-                "Provisional request is unavailable or expired".into(),
-            ));
+        let row = sqlx::query("SELECT status,snapshot,private_price FROM customer_provisional_requests WHERE id=$1 AND customer_id=$2 AND plant_id=$3 AND status IN ('PENDING_KYC','PENDING_PRICING') AND expires_at>NOW() FOR UPDATE")
+            .bind(id).bind(customer).bind(req.plant_id).fetch_optional(&mut *conn).await?
+            .ok_or_else(|| AppError::Conflict("Order request is unavailable or expired".into()))?;
+        if row.get::<String, _>("status") == "PENDING_PRICING" && req.quotation_id.is_none() {
+            let snapshot: Value = row.get("snapshot");
+            let original_grade = snapshot["grade"].as_str().unwrap_or("");
+            let original_quantity = snapshot["quantity"]
+                .as_str()
+                .and_then(|s| s.parse::<f64>().ok());
+            let site_id = req.site_id.map(|id| id.to_string());
+            if canonical_grade(original_grade) != grade
+                || original_quantity != Some(req.quantity_m3)
+                || snapshot["date"].as_str() != Some(req.delivery_date.to_string().as_str())
+                || snapshot["time"].as_str() != req.delivery_time_slot.as_deref()
+                || snapshot["site_id"].as_str() != site_id.as_deref()
+                || snapshot["address"].as_str().map(str::trim)
+                    != req.site_address.as_deref().map(str::trim)
+                || snapshot["site_name"].as_str().map(str::trim)
+                    != req.site_name.as_deref().map(str::trim)
+                || snapshot["pump_required"].as_bool() != Some(req.pump_required.unwrap_or(false))
+            {
+                return Err(AppError::Conflict(
+                    "Order details changed. Submit a new request for revised private pricing".into(),
+                ));
+            }
+            private_snapshot = Some(snapshot);
+            private_price = row.get("private_price");
+            if private_price.is_none() {
+                return Err(AppError::Conflict(
+                    "The plant has not recorded an agreed private price yet".into(),
+                ));
+            }
         }
     }
     let plant = sqlx::query(
@@ -320,6 +348,18 @@ async fn validate(
         site_contact = site.get("contact_person");
         site_mobile = site.get("contact_phone");
     }
+    if let Some(snapshot) = private_snapshot {
+        if snapshot["address"].as_str().map(str::trim) != Some(site_address.trim())
+            || snapshot["site_name"].as_str().map(str::trim) != Some(site_name.trim())
+            || snapshot["lat"].as_f64() != coordinates.map(|(lat, _)| lat)
+            || snapshot["lng"].as_f64() != coordinates.map(|(_, lng)| lng)
+            || req.delivery_mode.as_deref().unwrap_or("DELIVERY") != "DELIVERY"
+        {
+            return Err(AppError::Conflict(
+                "Delivery details changed. Submit a new request for revised private pricing".into(),
+            ));
+        }
+    }
     let zero = BigDecimal::from(0);
     let (total, tax, pricing) = if let Some(quote) = req.quotation_id {
         let row=sqlx::query("SELECT * FROM plant_quotations WHERE id=$1 AND customer_id=$2 AND plant_id=$3 FOR UPDATE")
@@ -372,6 +412,35 @@ async fn validate(
             total,
             tax,
             json!({"source":"quotation","quotation_id":quote,"quotation_number":row.get::<String,_>("quotation_number"),"rate_per_m3":rate,"gst_rate":gst,"transport_amount":transport,"pumping_amount":pump}),
+        )
+    } else if let Some(price) = private_price {
+        let amount = |key: &str| -> Result<BigDecimal, AppError> {
+            price[key]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| AppError::Conflict("Private pricing requires reconciliation".into()))
+        };
+        let rate = amount("rate_per_m3")?;
+        let gst = amount("gst_rate")?;
+        let transport = amount("transport_amount")?;
+        let pump = amount("pumping_amount")?;
+        if rate <= zero || gst < zero || gst > 100 || transport < zero || pump < zero {
+            return Err(AppError::Conflict(
+                "Private pricing requires reconciliation".into(),
+            ));
+        }
+        let quantity: BigDecimal = req
+            .quantity_m3
+            .to_string()
+            .parse()
+            .map_err(|_| AppError::BadRequest("Invalid quantity".into()))?;
+        let subtotal = (&quantity * &rate + &transport + &pump).round(2);
+        let tax = (&subtotal * &gst / BigDecimal::from(100)).round(2);
+        let total = &subtotal + &tax;
+        (
+            total,
+            tax,
+            json!({"source":"private_order_price","rate_per_m3":rate,"gst_rate":gst,"transport_amount":transport,"pumping_amount":pump}),
         )
     } else {
         let card=sqlx::query("SELECT * FROM plant_rate_cards WHERE plant_id=$1 AND active AND UPPER(REPLACE(REPLACE(REPLACE(grade,'-',''),'_',''),' ',''))=$2 AND effective_from<=CURRENT_DATE AND (effective_to IS NULL OR effective_to>=CURRENT_DATE) ORDER BY effective_from DESC,created_at DESC,id LIMIT 1 FOR SHARE")

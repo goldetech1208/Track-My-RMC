@@ -248,7 +248,7 @@ export default function CustomerOrders() {
                 : router.push({ pathname: "/new-order", params: { draftId: draft.id } })}
               style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surfaceSecondary, padding: spacing.md, gap: spacing.xs }}>
               <AppText variant="heading">{draft.form.site_name || "Untitled order draft"}</AppText>
-              <AppText variant="caption">{draft.provisional_status === "PENDING_KYC" ? (user?.kyc_status?.toUpperCase() === "VERIFIED" ? "AWAITING CUSTOMER CONFIRMATION" : "PROVISIONAL · PENDING KYC") : draft.provisional_status === "CONVERTED" ? "ORDER SUBMITTED" : draft.provisional_status || "DRAFT"} · {draft.form.grade || "Grade not selected"} · {draft.form.quantity || "Quantity not set"} m³</AppText>
+              <AppText variant="caption">{draft.provisional_status === "PENDING_PRICING" ? "ORDER REQUEST SENT · PRICING PENDING" : draft.provisional_status === "PENDING_KYC" ? (user?.kyc_status?.toUpperCase() === "VERIFIED" ? "AWAITING CUSTOMER CONFIRMATION" : "PROVISIONAL · PENDING KYC") : draft.provisional_status === "CONVERTED" ? "ORDER SUBMITTED" : draft.provisional_status || "DRAFT"} · {draft.form.grade || "Grade not selected"} · {draft.form.quantity || "Quantity not set"} m³</AppText>
               {draft.plant_response ? <AppText variant="caption">Plant response: {draft.plant_response}</AppText> : null}
               <AppText variant="caption" color={colors.brand}>Review details</AppText>
             </Pressable>)}
