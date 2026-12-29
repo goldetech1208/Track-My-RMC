@@ -70,6 +70,9 @@ fs.mkdirSync('tracking-previews',{recursive:true});
        registered_plant:{id:'fixture-rfq-only',order_intake_mode:'RFQ_ONLY'}},
    ],source:'google_places',attribution:'Google Maps',radius_km:50}});return;
  }
+ if (path.endsWith('/maps/geocode')) {
+   await route.fulfill({json:{locality:'Panvel',lat:19.1,lng:73.1}});return;
+ }
  if (path.endsWith('/maps/autocomplete')) {
    await route.fulfill({json:{predictions:[]}});return;
  }
@@ -163,6 +166,16 @@ fs.mkdirSync('tracking-previews',{recursive:true});
    await scroll.getByTestId('nearby-plant-page-1-7').waitFor();
    await search.fill('');
    await plant.waitFor();
+   await page.getByTestId('header-location').click();
+   await page.getByTestId('header-manual-location').fill('Panvel');
+   await page.getByRole('button',{name:'Use selected location',exact:true}).click();
+   const nearby = scroll.getByTestId('nearby-plant-google:ChIJ_review_fixture');
+   await nearby.waitFor();
+   assert.equal(await page.evaluate(() => {
+     const registered=document.querySelector('[data-testid="nearby-plant-fixture-plant"]');
+     const external=document.querySelector('[data-testid="nearby-plant-google:ChIJ_review_fixture"]');
+     return Boolean(registered && external && (registered.compareDocumentPosition(external) & Node.DOCUMENT_POSITION_FOLLOWING));
+   }),true,'Nearby Google listings should fill the first home page below approved plants');
    const account = tabBar.getByTestId('tab-account');
    await account.click();
    await page.waitForURL(/\/customer\/more\/?$/);
