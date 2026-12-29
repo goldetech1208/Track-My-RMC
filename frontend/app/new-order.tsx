@@ -309,8 +309,8 @@ export default function NewOrder() {
       finally { finishSubmission(); }
       return;
     }
-    if (requiresQuotation) return requestGradeQuotation();
     if (!kycOk) return startKycFromOrder();
+    if (requiresQuotation) return setError("This plant has not published a current price for the selected grade. Ask the plant to publish its rate, or choose Request Quotation separately.");
     if (provisionalId && provisionalStatus !== "PENDING_KYC") return setError("This provisional request is no longer available. Start a new order.");
     if (!plantId || !orderEnabled) return setError("Choose a plant that accepts direct orders");
     if (!paymentMode) return setError("Choose a preferred payment mode");
@@ -519,7 +519,7 @@ export default function NewOrder() {
 
         {selectedPlant ? (
           <Section title="2. Concrete Grade" subtitle={quotationLocked ? "Locked by quotation" : "Choose the specified structural grade"}>
-            {!quotationLocked ? <AppText variant="caption">{pricedGrades.length ? "Grades without current plant rates require a quotation." : "This plant has not published rates yet. Select a grade to request a quotation."}</AppText> : null}
+            {!quotationLocked ? <AppText variant="caption">{pricedGrades.length ? "Grades without current plant rates cannot be priced automatically." : "This plant has not published rates yet. Direct submission requires an active plant rate."}</AppText> : null}
             <View style={styles.chips}>
               {grades.map((g) => {
                 const sel = g === grade || Boolean(grade && canonicalGrade(g) === canonicalGrade(grade));
@@ -741,9 +741,10 @@ export default function NewOrder() {
         </View> : <View style={[styles.submitPanel, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
           <View style={{ gap: 3 }}>
             <AppText style={{ fontFamily: fonts.semibold, fontSize: fontSize.base }}>Ready to continue?</AppText>
-            <AppText variant="caption">{requiresQuotation ? "This grade needs a plant quotation before an order can be submitted." : "Submitting sends an order request for plant review. No payment will be collected now."}</AppText>
+            <AppText variant="caption">{requiresQuotation ? "The plant must publish a rate for this grade before the order can be submitted. Requesting a quotation is optional and separate." : "Submitting sends an order request for plant review. No payment will be collected now."}</AppText>
           </View>
-          <Button testID="neworder-place" label={requiresQuotation ? "Request Quotation for Selected Grade" : !kycOk ? "Complete KYC Now" : provisionalId ? "Review Current Order" : assistantMode ? "Prepare Order" : "Submit Order Request"} onPress={() => submit(false)} loading={submitting === "order" || submitting === "kyc"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady || Boolean(provisionalId && provisionalStatus !== "PENDING_KYC")} icon={<Ionicons name="checkmark-circle-outline" size={18} color={palette.graphite} />} />
+          <Button testID="neworder-place" label={!kycOk ? "Complete KYC Now" : provisionalId ? "Review Current Order" : assistantMode ? "Prepare Order" : "Submit Order Request"} onPress={() => submit(false)} loading={submitting === "order" || submitting === "kyc"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady || Boolean(provisionalId && provisionalStatus !== "PENDING_KYC")} icon={<Ionicons name="checkmark-circle-outline" size={18} color={palette.graphite} />} />
+          {requiresQuotation && !assistantMode ? <Button label="Request Quotation Instead" variant="outline" onPress={requestGradeQuotation} disabled={Boolean(submitting)} /> : null}
           {!kycOk && !provisionalId && !assistantMode && !requiresQuotation ? <Button testID="neworder-provisional" label="Send Request & Complete KYC Later" variant="outline" onPress={sendProvisional} loading={submitting === "provisional"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
           {!assistantMode ? <Button testID="neworder-draft" label="Save Draft" variant="outline" onPress={() => submit(true)} loading={submitting === "draft"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
         </View>}
