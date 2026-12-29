@@ -4,8 +4,16 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-pub const TEMPLATE_BODY: &str =
-    "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.";
+// Exact approved en_US body from the primary production WABA.
+pub const TEMPLATE_BODY: &str = concat!(
+    "*🏭 TrackMyRMC | Plant Operations Update*\n\n",
+    "Dear Plant Owner,\n\n",
+    "A new operational update has been recorded for your registered RMC plant.\n\n",
+    "*Plant:* {{1}}\n*Activity:* {{2}}\n*Reference ID:* {{3}}\n\n",
+    "Please open your TrackMyRMC Plant Owner Dashboard to review the complete details and take the necessary action.\n\n",
+    "This is an automated service notification regarding your registered plant.\n\n",
+    "*TrackMyRMC — Digital Plant Management*",
+);
 
 pub fn enabled() -> bool {
     std::env::var("OWNER_OPERATIONAL_WHATSAPP_ENABLED")
@@ -510,6 +518,17 @@ mod tests {
         ));
         assert!(!template_contract(
             &json!({"components":[{"type":"BODY","text":"Wrong {{1}}"}]})
+        ));
+        // The earlier draft was never the approved production template.
+        let draft = "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.";
+        assert!(!template_contract(
+            &json!({"components":[{"type":"BODY","text":draft}]})
+        ));
+        let reordered = TEMPLATE_BODY
+            .replace("*Activity:* {{2}}", "*Activity:* {{3}}")
+            .replace("*Reference ID:* {{3}}", "*Reference ID:* {{2}}");
+        assert!(!template_contract(
+            &json!({"components":[{"type":"BODY","text":reordered}]})
         ));
         assert!(!template_contract(
             &json!({"components":[{"type":"BODY","text":TEMPLATE_BODY},{"type":"HEADER","format":"IMAGE"}]})
