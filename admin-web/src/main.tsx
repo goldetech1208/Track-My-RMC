@@ -118,7 +118,7 @@ const WELCOME_DELIVERY_FAILURE: Record<string, string> = {
 type AdminNotice = { id: string; event: string; title: string; body: string; read: boolean; created_at: string };
 type GooglePlace = { place_id: string; name: string; address: string; lat?:number; lng?:number; distance_km?:number; business_status?: string; city?: string|null; state?: string|null; pincode?: string|null };
 const STAFF_INVITE_ROLES = [['dispatcher','Dispatcher'],['supervisor','Supervisor'],['operator','Plant Operator'],['quality_engineer','Quality Engineer'],['accountant','Accountant'],['store_manager','Store Manager'],['fleet_manager','Fleet Manager']] as const;
-const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:'',welcome_whatsapp:false};
+const emptyOnboard = {owner_name:'',email:'',mobile:'',city:'',state:'',pincode:'',reason:'',welcome_whatsapp:false,operational_whatsapp:false};
 type AuthorityAccount = {
   id: string; email: string; full_name: string; enabled: boolean;
   mfa_enrolled: boolean; permissions: string[];
@@ -811,7 +811,7 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
     if(manual&&(!manualConfirmed||!manualLocation.lat.trim()||!manualLocation.lng.trim()||!Number.isFinite(lat)||!Number.isFinite(lng)||Math.abs(lat)>90||Math.abs(lng)>180||(lat===0&&lng===0))){
       setOnboardError('Confirm the exact plant address and valid map coordinates first.');return;
     }
-    if(!window.confirm('Register '+(manual?manualLocation.name:place.name)+' and enable Plant Owner email access for '+onboardForm.email+'? The plant starts in quotation-only mode.'))return;
+    if(!window.confirm('Register '+(manual?manualLocation.name:place.name)+' and enable Plant Owner email access for '+onboardForm.email+'? The approved plant starts in Direct order mode.'))return;
     setOnboardBusy(true);setOnboardError('');
     try{
       const location=manual?{plant_name:manualLocation.name,address:manualLocation.address,lat,lng,confirm_location:manualConfirmed}:{place_id:place.place_id};
@@ -822,6 +822,21 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
       setMapFeedback('Plant approved. The owner can sign in with email OTP and MFA without submitting an onboarding request. To activate access on credit, open Plans & Payments → Select plan → Direct Add Plan.');
       setNotice('Plant and owner registration completed. TMRMC verification remains a separate review.');
     }catch(e){setOnboardError(errorMessage(e));}
+    finally{setOnboardBusy(false);}
+  }
+  async function recordExistingOwnerWhatsAppConsent() {
+    if(!masterDetail||onboardBusy||!permissions.includes('plant_owners.manage'))return;
+    const plant=masterDetail.plant;
+    const mobile=window.prompt('Enter the registered owner WhatsApp mobile number (not the public plant contact).');
+    if(!mobile)return;
+    const reason=window.prompt('Record how and when the owner authorized ongoing operational WhatsApp notifications (10–500 characters).');
+    if(!reason||reason.trim().length<10||reason.trim().length>500){setNotice('A consent evidence note of 10–500 characters is required.');return;}
+    if(!window.confirm('Confirm that the owner of '+plant.name+' authorized operational WhatsApp alerts on this number. Existing owner opt-outs are respected.'))return;
+    setOnboardBusy(true);
+    try{
+      await apiClient.post('/api/control-center/plants/'+encodeURIComponent(plant.id)+'/owner-whatsapp-consent',{mobile,reason:reason.trim(),consent_confirmed:true});
+      setNotice('Owner WhatsApp consent recorded. Operational messages will send when the delivery worker is active.');
+    }catch(e){setNotice(errorMessage(e));}
     finally{setOnboardBusy(false);}
   }
   async function inviteSelectedStaff(event:React.FormEvent<HTMLFormElement>) {
@@ -2147,6 +2162,8 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <label>Owner authorization and onboarding reason<input required minLength={10} maxLength={500} value={onboardForm.reason} onChange={e=>setOnboardForm(old=>({...old,reason:e.target.value}))} style={inputStyle} disabled={onboardBusy} placeholder="Record confirmed owner consent and evidence"/></label>
                     <label><input type="checkbox" checked={onboardForm.welcome_whatsapp} disabled={onboardBusy}
                       onChange={event=>setOnboardForm(old=>({...old,welcome_whatsapp:event.target.checked}))} /> The owner agreed to receive the onboarding confirmation on WhatsApp.</label>
+                    <label><input type="checkbox" checked={onboardForm.operational_whatsapp} disabled={onboardBusy}
+                      onChange={event=>setOnboardForm(old=>({...old,operational_whatsapp:event.target.checked}))} /> The owner has authorized ongoing orders, quotations, delivery and account notifications on their registered WhatsApp number. Record this only when consent has been obtained.</label>
                     <button type="submit" disabled={onboardBusy||geocodeBusy} style={{...buttonStyle,marginTop:0}}>{onboardBusy?'Registering…':'Register Plant & Owner'}</button>
                     {onboardError&&<p role="alert">{onboardError}</p>}
                   </form>:<p>Plant onboarding permission required.</p>}
@@ -2210,7 +2227,9 @@ function CommandCenter({ initialNotice, onSignedOut }: { initialNotice: string; 
                     <p style={{fontSize:13}}><strong>Owner:</strong> {masterDetail.plant.owner_name ? <>{masterDetail.plant.owner_name} · {masterDetail.plant.owner_email||'No email'} · {masterDetail.plant.owner_active?'Active':'Inactive'}</> : 'Unassigned Owner'}</p>
                     <p style={{fontSize:12}}><strong>Status:</strong> {masterDetail.plant.onboarding_approved?'Onboarding approved':'Onboarding approval not confirmed'} · {masterDetail.plant.active?'Active':'Inactive'}</p>
 
-                    {plantDetailIntent==='onboard'&&<div style={{display:'grid',gap:8,margin:'12px 0'}}>
+                    {permissions.includes('plant_owners.manage')&&masterDetail.plant.active&&masterDetail.plant.onboarding_approved&&masterDetail.plant.owner_active&&
+                      <button type="button" disabled={onboardBusy} onClick={()=>void recordExistingOwnerWhatsAppConsent()} style={{...buttonStyle,marginTop:8}}>Record owner WhatsApp consent</button>}
+                    {plantDetailIntent==='onboard'&&<div style={{display:'grid',gap:8,margin:'12px 0'}}> 
                       <h4 style={{margin:0}}>Quick registration</h4>
                     <h4 style={{margin:'15px 0 6px'}}>Staff roles ({masterDetail.staff.length} assigned)</h4>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:8}}>
