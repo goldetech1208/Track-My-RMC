@@ -520,9 +520,13 @@ mod tests {
             &json!({"components":[{"type":"BODY","text":"Wrong {{1}}"}]})
         ));
         // The earlier draft was never the approved production template.
-        assert!(!template_contract(&json!({"components":[{"type":"BODY","text":
-            "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details."}]})));
-        let reordered = TEMPLATE_BODY.replace("{{2}}", "{{3}}");
+        let draft = "TrackMyRMC plant update for {{1}}: {{2}}. Reference: {{3}}. Open TrackMyRMC for details.";
+        assert!(!template_contract(
+            &json!({"components":[{"type":"BODY","text":draft}]})
+        ));
+        let reordered = TEMPLATE_BODY
+            .replace("*Activity:* {{2}}", "*Activity:* {{3}}")
+            .replace("*Reference ID:* {{3}}", "*Reference ID:* {{2}}");
         assert!(!template_contract(
             &json!({"components":[{"type":"BODY","text":reordered}]})
         ));
