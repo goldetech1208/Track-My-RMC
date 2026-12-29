@@ -335,16 +335,23 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
     assert_eq!(a.0, StatusCode::OK);
     assert_eq!(b.0, StatusCode::OK);
     assert_eq!(a.1["id"], b.1["id"]);
-    let alerts: Vec<Vec<String>> = sqlx::query_scalar(
-        "SELECT parameters FROM central_operational_alerts WHERE source='orders' AND category='order'",
+    let alerts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders' AND category='order'",
     )
-    .fetch_all(&db)
+    .fetch_one(&db)
     .await
     .unwrap();
-    assert_eq!(alerts.len(), 1);
-    assert_eq!(alerts[0][1], "Test");
-    assert_eq!(alerts[0][2], "M25");
-    assert_eq!(alerts[0][3].parse::<f64>().unwrap(), 6.0);
+    assert_eq!(alerts, 0, "Approved plants must not alert Central Admin");
+    let owner_alerts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM plant_owner_whatsapp_outbox WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        owner_alerts, 0,
+        "Do not send WhatsApp without owner consent"
+    );
     let money: (BigDecimal, BigDecimal) =
         sqlx::query_as("SELECT total_amount,tax_amount FROM orders WHERE customer_id=$1")
             .bind(customer)
@@ -393,11 +400,39 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
 }
 
 #[sqlx::test]
-async fn central_alerts_cover_order_production_transit_and_completion(db: PgPool) {
+async fn owner_alerts_cover_order_production_transit_and_completion(db: PgPool) {
     let (_, app, customer, plant, token) = fixture(&db).await;
-    let payload = order(plant, "central-order-lifecycle");
+    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1")
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET phone='919000000001' WHERE id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_owner_whatsapp_preferences(owner_id,phone,enabled,consented_at)
+         VALUES($1,'919000000001',TRUE,NOW())",
+    )
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    let payload = order(plant, "owner-order-lifecycle");
     let (status, _) = call(&app, "/api/customer/orders", Some(payload), &token).await;
     assert_eq!(status, StatusCode::OK);
+    let new_orders: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox
+         WHERE source='orders' AND event='New customer order' AND owner_id=$1 AND plant_id=$2",
+    )
+    .bind(owner)
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(new_orders, 1);
     for milestone in ["produced", "in_transit", "completed"] {
         sqlx::query("UPDATE orders SET status=$1 WHERE customer_id=$2")
             .bind(milestone)
@@ -406,14 +441,23 @@ async fn central_alerts_cover_order_production_transit_and_completion(db: PgPool
             .await
             .unwrap();
         let queued: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders' AND category='update' AND event=$1",
+            "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox
+             WHERE source='orders' AND event=$1 AND owner_id=$2 AND plant_id=$3",
         )
         .bind(format!("Order {}", milestone.to_uppercase()))
+        .bind(owner)
+        .bind(plant)
         .fetch_one(&db)
         .await
         .unwrap();
         assert_eq!(queued, 1, "Missing lifecycle alert for {milestone}");
     }
+    let central: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(central, 0);
 }
 
 #[sqlx::test]
@@ -3140,5 +3184,101 @@ async fn owner_business_summary_scopes_records_by_plant_period_and_role(db: PgPo
     assert_eq!(
         call(&app, &path, None, &customer_token).await.0,
         StatusCode::FORBIDDEN
+    );
+}
+
+// Direct intake must not require a public rate, or create a financial order.
+#[sqlx::test]
+async fn verified_customer_can_submit_order_without_a_rate_card(db: PgPool) {
+    let (state, app, customer, plant, token) = fixture(&db).await;
+    sqlx::query("DELETE FROM plant_rate_cards WHERE plant_id=$1")
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+    let date = (chrono::Utc::now().date_naive() + chrono::Duration::days(1)).to_string();
+    let form = json!({"plant_id":plant.to_string(),"grade":"M25","quantity":"6","date":date,"time":"10:00","site_name":"Site","address":"Manual address","contact":"Site Contact","mobile":"9876543210","notes":"","payment_mode":"ON_DELIVERY","quotation_id":null,"site_id":null,"lat":null,"lng":null,"pump_required":false});
+    let (_, draft) = call(
+        &app,
+        "/api/customer/order-drafts",
+        Some(json!({"form":form})),
+        &token,
+    )
+    .await;
+    let draft_id = draft["id"].as_str().unwrap();
+    let path = format!("/api/customer/order-drafts/{draft_id}/direct-request");
+    let (status, request) = call(&app, &path, Some(json!({})), &token).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(request["status"], "PENDING_PRICING");
+    let (_, repeated) = call(&app, &path, Some(json!({})), &token).await;
+    assert_eq!(request["id"], repeated["id"]);
+    let request_id = request["id"].as_str().unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM orders WHERE customer_id=$1")
+            .bind(customer)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1")
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let owner_token =
+        generate_token(owner, "owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    let (_, listed) = call(&app, "/api/owner/provisional-requests", None, &owner_token).await;
+    assert_eq!(listed["requests"][0]["id"], request["id"]);
+    let respond_path = format!("/api/owner/provisional-requests/{request_id}/respond");
+    let price = json!({"message":"Agreed private rate","private_price":{"rate_per_m3":"5000","gst_rate":"18","transport_amount":"0","pumping_amount":"0"}});
+    let other = identity(&db, "owner").await;
+    let other_token =
+        generate_token(other, "owner", "", None, &state.config.jwt_secret, 1).unwrap();
+    assert_eq!(
+        call(&app, &respond_path, Some(price.clone()), &other_token)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, &respond_path, Some(price), &owner_token).await.0,
+        StatusCode::OK
+    );
+    let (_, restored) = call(
+        &app,
+        &format!("/api/customer/order-drafts/{draft_id}"),
+        None,
+        &token,
+    )
+    .await;
+    assert_eq!(restored["private_price"]["rate_per_m3"], "5000");
+    assert_eq!(restored["provisional_status"], "PENDING_PRICING");
+    let mut req = order(plant, "direct-private-price-confirmation");
+    req["provisional_request_id"] = json!(request_id);
+    let (status, intent) = call(
+        &app,
+        "/api/assistant/orders/prepare",
+        Some(json!({"order":req})),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{intent}");
+    let (status, placed) = call(
+        &app,
+        "/api/assistant/orders/confirm",
+        Some(json!({"intent_token":intent["intent_token"],"confirmed":true})),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{placed}");
+    assert_eq!(placed["order"]["status"], "pending");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM plant_rate_cards WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
     );
 }

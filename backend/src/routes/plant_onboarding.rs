@@ -1015,6 +1015,95 @@ pub struct AdminOnboarding {
     pub reason: String,
     #[serde(default)]
     pub welcome_whatsapp: bool,
+    #[serde(default)]
+    pub operational_whatsapp: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerOperationalConsent {
+    pub mobile: String,
+    pub reason: String,
+    pub consent_confirmed: bool,
+}
+
+async fn record_admin_operational_consent(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    admin: &WebAdmin,
+    plant: Uuid,
+    phone: &str,
+    reason: &str,
+) -> Result<bool, AppError> {
+    // The administrator attests to consent already received from this owner.
+    // Never replace an existing preference or revive an owner-initiated STOP.
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO plant_owner_whatsapp_preferences(owner_id,phone,enabled,consented_at)
+         SELECT u.id,ltrim(u.phone,'+'),TRUE,NOW()
+         FROM rmc_plants p JOIN users u ON u.id=p.owner_id
+         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role IN ('owner','plant_owner')
+           AND ltrim(u.phone,'+')=ltrim($2,'+')
+           AND ltrim(u.phone,'+') ~ '^[1-9][0-9]{9,14}$'
+           AND EXISTS(SELECT 1 FROM plant_listing_requests r
+                      WHERE r.plant_id=p.id AND r.status='APPROVED')
+           AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f
+                          WHERE f.plant_id=p.id OR f.user_id=u.id)
+           AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
+                          WHERE o.phone_e164='+'||ltrim(u.phone,'+'))
+         ON CONFLICT(owner_id) DO NOTHING RETURNING owner_id",
+    )
+    .bind(plant)
+    .bind(phone)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(owner) = owner {
+        sqlx::query(
+            "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+             VALUES($1,'plant_owner.whatsapp_consent_recorded','plant',$2,$3)",
+        )
+        .bind(admin.user_id)
+        .bind(plant.to_string())
+        .bind(json!({"owner_id":owner,"source":"admin_attested","reason":reason}))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM plant_owner_whatsapp_eligible
+                       WHERE plant_id=$1 AND phone=ltrim($2,'+'))",
+    )
+    .bind(plant)
+    .bind(phone)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+pub async fn admin_record_operational_consent(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Path(plant): Path<Uuid>,
+    Json(body): Json<OwnerOperationalConsent>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    if !body.consent_confirmed {
+        return Err(AppError::BadRequest(
+            "Confirm the owner's consent to operational WhatsApp alerts".into(),
+        ));
+    }
+    let phone = normalized_mobile(&body.mobile)?;
+    let reason = bounded_text(&body.reason, 10, 500, "Consent evidence")?;
+    let mut tx = state.db.begin().await?;
+    if !record_admin_operational_consent(&mut tx, &admin, plant, &phone, &reason).await? {
+        return Err(AppError::Conflict(
+            "Registered number does not match, owner is not eligible, or an existing preference must be re-enabled by the owner".into(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"enabled":true,"consent_source":"admin_attested"}),
+    ))
 }
 
 pub async fn admin_onboard(
@@ -1187,7 +1276,7 @@ pub(crate) async fn admin_onboard_in_tx(
             AppError::DatabaseError(e)
         }
     })?;
-    approve_in_tx(
+    let mut result = approve_in_tx(
         admin,
         request_id,
         ApproveListingBody {
@@ -1199,7 +1288,17 @@ pub(crate) async fn admin_onboard_in_tx(
         tx,
         Some(&why),
     )
-    .await
+    .await?;
+    if body.operational_whatsapp {
+        let plant: Uuid =
+            sqlx::query_scalar("SELECT plant_id FROM plant_listing_requests WHERE id=$1")
+                .bind(request_id)
+                .fetch_one(&mut **tx)
+                .await?;
+        let enabled = record_admin_operational_consent(tx, admin, plant, &mobile, &why).await?;
+        result.0["operational_whatsapp_enabled"] = json!(enabled);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1239,6 +1338,87 @@ mod tests {
         .is_ok());
         assert!(checked_place_id("ChIJ_test").is_ok());
         assert!(checked_place_id("../other").is_err());
+    }
+
+    #[sqlx::test]
+    async fn admin_attested_consent_is_number_bound_and_cannot_override_pause(db: sqlx::PgPool) {
+        let admin_id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+             VALUES('919000000099','test-only','Admin','central_admin') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let owner: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO users(phone,hashed_password,full_name,role)
+             VALUES('919000000001','test-only','Owner','owner') RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let plant: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO rmc_plants(owner_id,name,code,latitude,longitude,address_line,city,state,pincode,contact_phone)
+             VALUES($1,'Test','TEST',19,73,'Test','Test','Test','0','0') RETURNING id",
+        )
+        .bind(owner)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO plant_listing_requests(name,address,lat,lng,status,plant_id)
+             VALUES('Test','Test',19,73,'APPROVED',$1)",
+        )
+        .bind(plant)
+        .execute(&db)
+        .await
+        .unwrap();
+        let admin = crate::auth::control_center::WebAdmin {
+            user: crate::auth::AuthUser {
+                user_id: admin_id,
+                role: "central_admin".into(),
+                phone: "919000000099".into(),
+                email: None,
+            },
+            permissions: vec![],
+            token_hash: String::new(),
+        };
+        let mut tx = db.begin().await.unwrap();
+        let enabled = super::record_admin_operational_consent(
+            &mut tx,
+            &admin,
+            plant,
+            "919000000002",
+            "Owner authorized alerts",
+        )
+        .await
+        .unwrap();
+        assert!(!enabled);
+        let enabled = super::record_admin_operational_consent(
+            &mut tx,
+            &admin,
+            plant,
+            "919000000001",
+            "Owner authorized alerts",
+        )
+        .await
+        .unwrap();
+        assert!(enabled);
+        tx.commit().await.unwrap();
+        crate::services::owner_operational_whatsapp::disable(&db, owner)
+            .await
+            .unwrap();
+        let mut tx = db.begin().await.unwrap();
+        let enabled = super::record_admin_operational_consent(
+            &mut tx,
+            &admin,
+            plant,
+            "919000000001",
+            "Owner authorized alerts",
+        )
+        .await
+        .unwrap();
+        assert!(!enabled);
+        tx.commit().await.unwrap();
     }
 
     #[test]

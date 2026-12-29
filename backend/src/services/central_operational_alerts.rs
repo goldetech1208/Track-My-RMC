@@ -219,6 +219,27 @@ pub async fn tick(state: &AppState) -> Result<usize, AppError> {
             let args: Vec<String> = row.get("parameters");
             let attempts: i32 = row.get("attempts");
 
+            // A record may have become owner-routed since it entered the queue.
+            // Do not deliver that old central alert after onboarding completes.
+            let owner_routed: bool = sqlx::query_scalar(
+                "SELECT central_alert_is_owner_routed(source,entity_id)
+                 FROM central_operational_alerts WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+            if owner_routed {
+                sqlx::query(
+                    "UPDATE central_operational_alerts
+                     SET status='SUPPRESSED',last_error='owner_routed',updated_at=NOW()
+                     WHERE id=$1 AND status='SENDING'",
+                )
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+                continue;
+            }
+
             // Conservatively honor any explicit STOP for the operator destination.
             let stopped = recipient_opted_out(&state.db, &recipient).await?;
             if stopped {

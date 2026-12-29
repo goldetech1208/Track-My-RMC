@@ -35,7 +35,7 @@ function acceptsOrders(plant: PlantData): boolean {
   return plant.order_enabled ?? (plant.verified && plant.status === "active");
 }
 
-type SavedDraft = { id: string; form: DraftForm; updated_at: string; provisional_id?: string | null; provisional_order_id?: string | null; provisional_status?: string | null; plant_response?: string | null };
+type SavedDraft = { id: string; form: DraftForm; updated_at: string; provisional_id?: string | null; provisional_order_id?: string | null; provisional_status?: string | null; plant_response?: string | null; private_price?: { rate_per_m3: string; gst_rate: string; transport_amount: string; pumping_amount: string } | null };
 const PAYMENT_MODES = [
   { value: "FULL_ADVANCE", label: "100% Advance", desc: "Pay in full after plant acceptance" },
   { value: "PARTIAL_ADVANCE", label: "Partial Advance", desc: "Plant confirms the exact deposit and balance terms" },
@@ -216,7 +216,10 @@ export default function NewOrder() {
   const gradeByCanonical = new Map(pricedGrades.map(value => [canonicalGrade(value), value]));
   const defaultGrades = DEFAULT_GRADES.map(value => gradeByCanonical.get(value) ?? value);
   const grades = quotationLocked && grade ? [grade] : [...defaultGrades, ...pricedGrades.filter(value => !DEFAULT_GRADES.includes(canonicalGrade(value)))];
-  const requiresQuotation = Boolean(selectedPlant && grade && !quotationLocked && !gradeByCanonical.has(canonicalGrade(grade)));
+  const needsPrivatePrice = Boolean(selectedPlant && grade && !quotationLocked && !gradeByCanonical.has(canonicalGrade(grade)));
+  const pricingPending = provisionalStatus === "PENDING_PRICING";
+  const privatePrice = savedDraft?.private_price;
+  const awaitingPrivatePrice = pricingPending && !privatePrice && !quotationLocked;
   const kycOk = user?.kyc_status?.toUpperCase() === "VERIFIED";
   const verifiedCustomerName = kycOk ? user?.verified_name?.trim() : null;
   const readySections = [
@@ -277,7 +280,7 @@ export default function NewOrder() {
   const sendProvisional = async () => {
     if (submissionInFlight.current || !token) return;
     if (!orderEnabled) return setError("Choose a plant that accepts direct orders");
-    if (requiresQuotation) return setError("Request a quotation for this grade first.");
+    if (needsPrivatePrice) return startKycFromOrder();
     if (!beginSubmission("provisional")) return;
     try {
       const id = await saveDraft();
@@ -309,9 +312,9 @@ export default function NewOrder() {
       finally { finishSubmission(); }
       return;
     }
-    if (requiresQuotation) return requestGradeQuotation();
     if (!kycOk) return startKycFromOrder();
-    if (provisionalId && provisionalStatus !== "PENDING_KYC") return setError("This provisional request is no longer available. Start a new order.");
+    if (awaitingPrivatePrice) return setError("Your order request has already been sent. The plant will respond with private pricing.");
+    if (provisionalId && provisionalStatus !== "PENDING_KYC" && !pricingPending) return setError("This request is no longer available. Start a new order.");
     if (!plantId || !orderEnabled) return setError("Choose a plant that accepts direct orders");
     if (!paymentMode) return setError("Choose a preferred payment mode");
     if (!grade) return setError("Select a concrete grade");
@@ -321,6 +324,12 @@ export default function NewOrder() {
     if (!beginSubmission("order")) return;
     try {
       const savedId = await saveDraft();
+      if (needsPrivatePrice && !provisionalId) {
+        await apiPost(`/customer/order-drafts/${savedId}/direct-request`, token!, {});
+        toast("Order request sent directly to the plant. Discuss the rate privately.", "success");
+        router.replace("/customer/orders");
+        return;
+      }
       const order = {
         plant_id: plantId,
         quotation_id: quotationId,
@@ -464,8 +473,10 @@ export default function NewOrder() {
         ) : null}
 
         {provisionalId ? <Card style={{ gap: spacing.sm, borderColor: colors.warning + "66" }}>
-          <AppText variant="heading">{provisionalStatus === "PENDING_KYC" ? (kycOk ? "Awaiting your confirmation" : "Provisional request · KYC pending") : `Request ${provisionalStatus || "unavailable"}`}</AppText>
-          <AppText variant="caption">The plant has the original nonbinding request. Any edits below will be reviewed again when you prepare the order.</AppText>
+          <AppText variant="heading">{pricingPending ? (privatePrice ? "Private price ready for review" : "Order request sent · pricing pending") : provisionalStatus === "PENDING_KYC" ? (kycOk ? "Awaiting your confirmation" : "Provisional request · KYC pending") : `Request ${provisionalStatus || "unavailable"}`}</AppText>
+          <AppText variant="caption">{pricingPending ? "The plant has received your order details. Discuss rates privately; no payment or dispatch is authorized until you confirm the price." : "The plant has the original nonbinding request. Any edits below will be reviewed again when you prepare the order."}</AppText>
+          {pricingPending && privatePrice ? <AppText variant="body">Private rate: ₹{privatePrice.rate_per_m3}/m³ · GST {privatePrice.gst_rate}% · Transport ₹{privatePrice.transport_amount} · Pump ₹{privatePrice.pumping_amount}</AppText> : null}
+          {pricingPending ? <Button label="Copy to a New Request" variant="outline" onPress={copyExpiredRequest} loading={submitting === "draft"} disabled={Boolean(submitting)} /> : null}
           {plantResponse ? <AppText variant="body">Plant response: {plantResponse}</AppText> : null}
           {provisionalStatus === "CONVERTED" && provisionalOrderId ? <Button label="Open Submitted Order" onPress={() => router.replace({ pathname: "/order/[id]", params: { id: provisionalOrderId } })} /> : null}
           {provisionalStatus === "EXPIRED" ? <Button label="Copy to a New Draft" variant="outline" onPress={copyExpiredRequest} loading={submitting === "draft"} disabled={Boolean(submitting)} /> : null}
@@ -519,7 +530,7 @@ export default function NewOrder() {
 
         {selectedPlant ? (
           <Section title="2. Concrete Grade" subtitle={quotationLocked ? "Locked by quotation" : "Choose the specified structural grade"}>
-            {!quotationLocked ? <AppText variant="caption">{pricedGrades.length ? "Grades without current plant rates require a quotation." : "This plant has not published rates yet. Select a grade to request a quotation."}</AppText> : null}
+            {!quotationLocked ? <AppText variant="caption">{pricedGrades.length ? "You can place an order for any supported grade, even if a rate is not published." : "No published rates. Place an order and discuss the rate directly with the plant."}</AppText> : null}
             <View style={styles.chips}>
               {grades.map((g) => {
                 const sel = g === grade || Boolean(grade && canonicalGrade(g) === canonicalGrade(grade));
@@ -741,10 +752,11 @@ export default function NewOrder() {
         </View> : <View style={[styles.submitPanel, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
           <View style={{ gap: 3 }}>
             <AppText style={{ fontFamily: fonts.semibold, fontSize: fontSize.base }}>Ready to continue?</AppText>
-            <AppText variant="caption">{requiresQuotation ? "This grade needs a plant quotation before an order can be submitted." : "Submitting sends an order request for plant review. No payment will be collected now."}</AppText>
+            <AppText variant="caption">{needsPrivatePrice ? "Send your order details directly to the plant. Agree pricing privately. Requesting a quotation is optional." : "Submitting sends an order request for plant review. No payment will be collected now."}</AppText>
           </View>
-          <Button testID="neworder-place" label={requiresQuotation ? "Request Quotation for Selected Grade" : !kycOk ? "Complete KYC Now" : provisionalId ? "Review Current Order" : assistantMode ? "Prepare Order" : "Submit Order Request"} onPress={() => submit(false)} loading={submitting === "order" || submitting === "kyc"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady || Boolean(provisionalId && provisionalStatus !== "PENDING_KYC")} icon={<Ionicons name="checkmark-circle-outline" size={18} color={palette.graphite} />} />
-          {!kycOk && !provisionalId && !assistantMode && !requiresQuotation ? <Button testID="neworder-provisional" label="Send Request & Complete KYC Later" variant="outline" onPress={sendProvisional} loading={submitting === "provisional"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
+          <Button testID="neworder-place" label={!kycOk ? "Complete KYC Now" : awaitingPrivatePrice ? "Awaiting Plant Price" : provisionalId ? "Review Current Order" : assistantMode && !needsPrivatePrice ? "Prepare Order" : "Place Order"} onPress={() => submit(false)} loading={submitting === "order" || submitting === "kyc"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady || awaitingPrivatePrice || Boolean(provisionalId && provisionalStatus !== "PENDING_KYC" && !pricingPending)} icon={<Ionicons name="checkmark-circle-outline" size={18} color={palette.graphite} />} />
+          {selectedPlant && grade && !quotationLocked && !assistantMode ? <Button label="Request Quotation" variant="outline" onPress={requestGradeQuotation} disabled={Boolean(submitting)} /> : null}
+          {!kycOk && !provisionalId && !assistantMode && !needsPrivatePrice ? <Button testID="neworder-provisional" label="Send Request & Complete KYC Later" variant="outline" onPress={sendProvisional} loading={submitting === "provisional"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
           {!assistantMode ? <Button testID="neworder-draft" label="Save Draft" variant="outline" onPress={() => submit(true)} loading={submitting === "draft"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
         </View>}
       </KeyboardAwareScrollView>

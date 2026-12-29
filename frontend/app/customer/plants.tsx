@@ -457,15 +457,22 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
     ) : googleListings;
     const browsing = homeGoogle?.key === key ? homeGoogle : null;
     const hasRegistered = filtered.length > 0;
-    const showGoogle = Boolean(browsing || (data && !hasRegistered && !data.has_more && userLocation));
+    // Fill the last registered page with nearby Google listings, keeping all
+    // registered plants first and the combined page within the eight-card limit.
+    const mixedCount = !data?.has_more && hasRegistered && !googleHasPreviousPage
+      ? Math.min(externalPlants.length, Math.max(0, HOME_PAGE_SIZE - filtered.length)) : 0;
+    const returningToMixedPage = browsing?.offset === "last" && !googleHasPreviousPage
+      && hasRegistered && externalPlants.length <= mixedCount;
+    const showGoogle = Boolean((browsing && !returningToMixedPage) || (data && !hasRegistered && !data.has_more && userLocation));
     const offset = browsing?.offset === "last"
-      ? Math.max(0, Math.floor((externalPlants.length - 1) / HOME_PAGE_SIZE) * HOME_PAGE_SIZE)
+      ? mixedCount + Math.max(0, Math.floor((externalPlants.length - mixedCount - 1) / HOME_PAGE_SIZE) * HOME_PAGE_SIZE)
       : browsing?.offset ?? 0;
-    const displayPage = browsing?.displayPage ?? page;
-    const visiblePlants = showGoogle ? externalPlants.slice(offset, offset + HOME_PAGE_SIZE) : filtered;
+    const displayPage = showGoogle ? browsing?.displayPage ?? page : page;
+    const visiblePlants = showGoogle ? externalPlants.slice(offset, offset + HOME_PAGE_SIZE)
+      : [...filtered, ...externalPlants.slice(0, mixedCount)];
     const hasLaterGoogle = offset + HOME_PAGE_SIZE < externalPlants.length || googleHasNextPage;
-    const canGoNext = showGoogle ? hasLaterGoogle : Boolean(data?.has_more || externalPlants.length || googleHasNextPage);
-    const canGoBack = showGoogle ? offset > 0 || googleHasPreviousPage || hasRegistered : page > 1;
+    const canGoNext = showGoogle ? hasLaterGoogle : Boolean(data?.has_more || externalPlants.length > mixedCount || googleHasNextPage);
+    const canGoBack = showGoogle ? offset > mixedCount || googleHasPreviousPage || hasRegistered : page > 1;
     const busy = showGoogle ? googleLoading : loading;
     const errorMessage = showGoogle ? googleError : error;
 
@@ -477,8 +484,8 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
         } else if (direction === 1) {
           nextGooglePage();
           setHomeGoogle({ key, offset: 0, displayPage: display });
-        } else if (offset > 0) {
-          setHomeGoogle({ key, offset: offset - HOME_PAGE_SIZE, displayPage: display });
+        } else if (offset > mixedCount) {
+          setHomeGoogle({ key, offset: Math.max(mixedCount, offset - HOME_PAGE_SIZE), displayPage: display });
         } else if (googleHasPreviousPage) {
           previousGooglePage();
           setHomeGoogle({ key, offset: "last", displayPage: display });
@@ -486,8 +493,14 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
           setHomeGoogle(null);
         }
       } else if (direction === 1 && !data?.has_more) {
-        setHomeGoogle({ key, offset: 0, displayPage: page + 1 });
+        if (mixedCount >= externalPlants.length && googleHasNextPage) {
+          nextGooglePage();
+          setHomeGoogle({ key, offset: 0, displayPage: page + 1 });
+        } else {
+          setHomeGoogle({ key, offset: mixedCount, displayPage: page + 1 });
+        }
       } else {
+        setHomeGoogle(null);
         setPage(current => current + direction);
       }
       listRef.current?.scrollToOffset({ offset: homeResultsOffset.current, animated: false });
@@ -524,7 +537,8 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
                 {searchField}
               </View>
               <AppText accessibilityRole="header" variant="heading">Nearby Plants</AppText>
-              {showGoogle ? <AppText variant="caption">Google Maps</AppText> : null}
+              {!userLocation ? <AppText variant="caption">Select your location in the header to display nearby Google Maps plants below verified plants.</AppText> : null}
+              {showGoogle || mixedCount > 0 ? <AppText variant="caption">Nearby listings from Google Maps · verified plants first</AppText> : null}
               {!showGoogle && !data?.has_more && googleError ? (
                 <Button label="Retry Google Maps results" size="sm" variant="outline" onPress={refreshGoogle} />
               ) : null}

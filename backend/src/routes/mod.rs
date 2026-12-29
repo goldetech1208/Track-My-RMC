@@ -853,6 +853,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(provisional_requests::submit),
         )
         .route(
+            "/api/customer/order-drafts/:id/direct-request",
+            post(provisional_requests::submit_direct),
+        )
+        .route(
             "/api/owner/provisional-requests",
             get(provisional_requests::owner_list),
         )
@@ -1175,6 +1179,10 @@ pub fn build_app_router(state: AppState) -> Router {
         .route(
             "/api/control-center/plant-onboarding",
             post(plant_onboarding::admin_onboard),
+        )
+        .route(
+            "/api/control-center/plants/:plant_id/owner-whatsapp-consent",
+            post(plant_onboarding::admin_record_operational_consent),
         )
         .route(
             "/api/control-center/plants/:plant_id/staff/invitations",

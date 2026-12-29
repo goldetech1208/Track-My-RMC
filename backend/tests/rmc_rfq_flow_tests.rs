@@ -283,6 +283,19 @@ async fn approved_lead_reuses_existing_quoting_and_notifies_owner_customer(db: P
     let customer = identity(&db, "customer").await;
     let owner = identity(&db, "owner").await;
     let plant_id = plant(&db, owner).await;
+    sqlx::query("UPDATE users SET phone='919000000001' WHERE id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_owner_whatsapp_preferences(owner_id,phone,enabled,consented_at)
+         VALUES($1,'919000000001',TRUE,NOW())",
+    )
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
     let (state, router) = app(db.clone());
     let ctoken = token(&state, customer, "customer");
     let owner_token = token(&state, owner, "owner");
@@ -316,7 +329,23 @@ async fn approved_lead_reuses_existing_quoting_and_notifies_owner_customer(db: P
     .fetch_one(&db)
     .await
     .unwrap();
-    assert_eq!(queued, 1, "Canonical RFQ and lead must not send twice");
+    assert_eq!(
+        queued, 0,
+        "Approved plant quotations are not central alerts"
+    );
+    let owner_queued: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox
+         WHERE source='customer_quotation_requests' AND owner_id=$1 AND plant_id=$2",
+    )
+    .bind(owner)
+    .bind(plant_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        owner_queued, 1,
+        "Canonical RFQ and lead must not send twice"
+    );
 
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM customer_quotation_requests WHERE customer_id=$1")
@@ -384,6 +413,18 @@ async fn global_outreach_requires_web_admin_manage_and_step_up_and_keeps_notes_p
          VALUES($1,$2,'ChIJ_unregistered','Example Customer','M25',6.5,
             'Panvel, Maharashtra',CURRENT_DATE+1,'9876543210',NOW(),'PENDING_SUPPLIER') RETURNING id"
     ).bind(customer).bind(Uuid::new_v4()).fetch_one(&db).await.unwrap();
+    let central: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM central_operational_alerts
+         WHERE source='rmc_rfq_leads' AND entity_id=$1 AND category='quotation'",
+    )
+    .bind(lead_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        central, 1,
+        "Unlisted supplier still routes to Central Admin"
+    );
     let path = format!("/api/admin/rmc-rfq-leads/{lead_id}/outreach");
     let payload = json!({"outreach_status":"CONTACTED","notes":"Internal admin conversation note"});
     assert_eq!(
