@@ -1177,6 +1177,10 @@ pub fn build_app_router(state: AppState) -> Router {
             post(plant_onboarding::admin_onboard),
         )
         .route(
+            "/api/control-center/plants/:plant_id/owner-whatsapp-consent",
+            post(plant_onboarding::admin_record_operational_consent),
+        )
+        .route(
             "/api/control-center/plants/:plant_id/staff/invitations",
             post(staff_lifecycle::admin_invite),
         )
