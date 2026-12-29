@@ -251,9 +251,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
             loop {
                 interval.tick().await;
-                if trackmyrmc_backend::services::owner_operational_whatsapp::tick(&owner_alert_state)
-                    .await
-                    .is_err()
+                if trackmyrmc_backend::services::owner_operational_whatsapp::tick(
+                    &owner_alert_state,
+                )
+                .await
+                .is_err()
                 {
                     tracing::warn!("Plant owner operational WhatsApp queue failed");
                 }
