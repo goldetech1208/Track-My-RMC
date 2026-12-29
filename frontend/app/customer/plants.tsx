@@ -537,6 +537,7 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
                 {searchField}
               </View>
               <AppText accessibilityRole="header" variant="heading">Nearby Plants</AppText>
+              {!userLocation ? <AppText variant="caption">Select your location in the header to display nearby Google Maps plants below verified plants.</AppText> : null}
               {showGoogle || mixedCount > 0 ? <AppText variant="caption">Nearby listings from Google Maps · verified plants first</AppText> : null}
               {!showGoogle && !data?.has_more && googleError ? (
                 <Button label="Retry Google Maps results" size="sm" variant="outline" onPress={refreshGoogle} />
