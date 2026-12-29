@@ -335,16 +335,21 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
     assert_eq!(a.0, StatusCode::OK);
     assert_eq!(b.0, StatusCode::OK);
     assert_eq!(a.1["id"], b.1["id"]);
-    let alerts: Vec<Vec<String>> = sqlx::query_scalar(
-        "SELECT parameters FROM central_operational_alerts WHERE source='orders' AND category='order'",
+    let alerts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders' AND category='order'",
     )
-    .fetch_all(&db)
+    .fetch_one(&db)
     .await
     .unwrap();
-    assert_eq!(alerts.len(), 1);
-    assert_eq!(alerts[0][1], "Test");
-    assert_eq!(alerts[0][2], "M25");
-    assert_eq!(alerts[0][3].parse::<f64>().unwrap(), 6.0);
+    assert_eq!(alerts, 0, "Approved plants must not alert Central Admin");
+    let owner_alerts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox WHERE plant_id=$1",
+    )
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(owner_alerts, 0, "Do not send WhatsApp without owner consent");
     let money: (BigDecimal, BigDecimal) =
         sqlx::query_as("SELECT total_amount,tax_amount FROM orders WHERE customer_id=$1")
             .bind(customer)
@@ -393,11 +398,39 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
 }
 
 #[sqlx::test]
-async fn central_alerts_cover_order_production_transit_and_completion(db: PgPool) {
+async fn owner_alerts_cover_order_production_transit_and_completion(db: PgPool) {
     let (_, app, customer, plant, token) = fixture(&db).await;
-    let payload = order(plant, "central-order-lifecycle");
+    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1")
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET phone='919000000001' WHERE id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_owner_whatsapp_preferences(owner_id,phone,enabled,consented_at)
+         VALUES($1,'919000000001',TRUE,NOW())",
+    )
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
+    let payload = order(plant, "owner-order-lifecycle");
     let (status, _) = call(&app, "/api/customer/orders", Some(payload), &token).await;
     assert_eq!(status, StatusCode::OK);
+    let new_orders: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox
+         WHERE source='orders' AND event='New customer order' AND owner_id=$1 AND plant_id=$2",
+    )
+    .bind(owner)
+    .bind(plant)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(new_orders, 1);
     for milestone in ["produced", "in_transit", "completed"] {
         sqlx::query("UPDATE orders SET status=$1 WHERE customer_id=$2")
             .bind(milestone)
@@ -406,14 +439,24 @@ async fn central_alerts_cover_order_production_transit_and_completion(db: PgPool
             .await
             .unwrap();
         let queued: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders' AND category='update' AND event=$1",
+            "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox
+             WHERE source='orders' AND event=$1 AND owner_id=$2 AND plant_id=$3",
         )
         .bind(format!("Order {}", milestone.to_uppercase()))
+        .bind(owner)
+        .bind(plant)
         .fetch_one(&db)
         .await
         .unwrap();
         assert_eq!(queued, 1, "Missing lifecycle alert for {milestone}");
     }
+    let central: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(central, 0);
 }
 
 #[sqlx::test]
