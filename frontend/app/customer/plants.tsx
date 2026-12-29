@@ -457,20 +457,22 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
     ) : googleListings;
     const browsing = homeGoogle?.key === key ? homeGoogle : null;
     const hasRegistered = filtered.length > 0;
-    const showGoogle = Boolean(browsing || (data && !hasRegistered && !data.has_more && userLocation));
-    const offset = browsing?.offset === "last"
-      ? Math.max(0, Math.floor((externalPlants.length - 1) / HOME_PAGE_SIZE) * HOME_PAGE_SIZE)
-      : browsing?.offset ?? 0;
-    const displayPage = browsing?.displayPage ?? page;
     // Fill the last registered page with nearby Google listings, keeping all
     // registered plants first and the combined page within the eight-card limit.
     const mixedCount = !data?.has_more && hasRegistered && !googleHasPreviousPage
       ? Math.min(externalPlants.length, Math.max(0, HOME_PAGE_SIZE - filtered.length)) : 0;
+    const returningToMixedPage = browsing?.offset === "last" && !googleHasPreviousPage
+      && hasRegistered && externalPlants.length <= mixedCount;
+    const showGoogle = Boolean((browsing && !returningToMixedPage) || (data && !hasRegistered && !data.has_more && userLocation));
+    const offset = browsing?.offset === "last"
+      ? mixedCount + Math.max(0, Math.floor((externalPlants.length - mixedCount - 1) / HOME_PAGE_SIZE) * HOME_PAGE_SIZE)
+      : browsing?.offset ?? 0;
+    const displayPage = showGoogle ? browsing?.displayPage ?? page : page;
     const visiblePlants = showGoogle ? externalPlants.slice(offset, offset + HOME_PAGE_SIZE)
       : [...filtered, ...externalPlants.slice(0, mixedCount)];
     const hasLaterGoogle = offset + HOME_PAGE_SIZE < externalPlants.length || googleHasNextPage;
     const canGoNext = showGoogle ? hasLaterGoogle : Boolean(data?.has_more || externalPlants.length > mixedCount || googleHasNextPage);
-    const canGoBack = showGoogle ? offset > 0 || googleHasPreviousPage || hasRegistered : page > 1;
+    const canGoBack = showGoogle ? offset > mixedCount || googleHasPreviousPage || hasRegistered : page > 1;
     const busy = showGoogle ? googleLoading : loading;
     const errorMessage = showGoogle ? googleError : error;
 
@@ -498,6 +500,7 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
           setHomeGoogle({ key, offset: mixedCount, displayPage: page + 1 });
         }
       } else {
+        setHomeGoogle(null);
         setPage(current => current + direction);
       }
       listRef.current?.scrollToOffset({ offset: homeResultsOffset.current, animated: false });
