@@ -1382,26 +1382,41 @@ mod tests {
             token_hash: String::new(),
         };
         let mut tx = db.begin().await.unwrap();
-        assert!(!super::record_admin_operational_consent(
-            &mut tx, &admin, plant, "919000000002", "Owner authorized alerts",
+        let enabled = super::record_admin_operational_consent(
+            &mut tx,
+            &admin,
+            plant,
+            "919000000002",
+            "Owner authorized alerts",
         )
         .await
-        .unwrap());
-        assert!(super::record_admin_operational_consent(
-            &mut tx, &admin, plant, "919000000001", "Owner authorized alerts",
+        .unwrap();
+        assert!(!enabled);
+        let enabled = super::record_admin_operational_consent(
+            &mut tx,
+            &admin,
+            plant,
+            "919000000001",
+            "Owner authorized alerts",
         )
         .await
-        .unwrap());
+        .unwrap();
+        assert!(enabled);
         tx.commit().await.unwrap();
         crate::services::owner_operational_whatsapp::disable(&db, owner)
             .await
             .unwrap();
         let mut tx = db.begin().await.unwrap();
-        assert!(!super::record_admin_operational_consent(
-            &mut tx, &admin, plant, "919000000001", "Owner authorized alerts",
+        let enabled = super::record_admin_operational_consent(
+            &mut tx,
+            &admin,
+            plant,
+            "919000000001",
+            "Owner authorized alerts",
         )
         .await
-        .unwrap());
+        .unwrap();
+        assert!(!enabled);
         tx.commit().await.unwrap();
     }
 
