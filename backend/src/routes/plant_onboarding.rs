@@ -1101,7 +1101,9 @@ pub async fn admin_record_operational_consent(
         ));
     }
     tx.commit().await?;
-    Ok(Json(json!({"enabled":true,"consent_source":"admin_attested"})))
+    Ok(Json(
+        json!({"enabled":true,"consent_source":"admin_attested"}),
+    ))
 }
 
 pub async fn admin_onboard(

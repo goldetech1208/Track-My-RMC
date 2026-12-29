@@ -284,7 +284,8 @@ async fn validate(
                 || snapshot["pump_required"].as_bool() != Some(req.pump_required.unwrap_or(false))
             {
                 return Err(AppError::Conflict(
-                    "Order details changed. Submit a new request for revised private pricing".into(),
+                    "Order details changed. Submit a new request for revised private pricing"
+                        .into(),
                 ));
             }
             private_snapshot = Some(snapshot);

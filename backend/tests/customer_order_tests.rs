@@ -3242,9 +3242,7 @@ async fn verified_customer_can_submit_order_without_a_rate_card(db: PgPool) {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        call(&app, &respond_path, Some(price), &owner_token)
-            .await
-            .0,
+        call(&app, &respond_path, Some(price), &owner_token).await.0,
         StatusCode::OK
     );
     let (_, restored) = call(
