@@ -13,8 +13,8 @@ const app = JSON.parse(read("frontend/app.json")).expo;
 const android = app.android || {};
 const permissions = new Set(android.permissions || []);
 const blocked = new Set(android.blockedPermissions || []);
-assert(app.version === "2.0.42", "Expected Android release version 2.0.42.");
-assert(android.versionCode === 102, "Expected Android versionCode 102.");
+assert(app.version === "2.0.43", "Expected Android release version 2.0.43.");
+assert(android.versionCode === 103, "Expected Android versionCode 103.");
 assert(android.package === "com.trackmyrmc.concreteking", "Android application ID must remain stable.");
 
 for (const permission of [
@@ -90,4 +90,4 @@ if (failures.length) {
   for (const failure of failures) console.error("ANDROID PRIVACY GATE FAILED: " + failure);
   process.exit(1);
 }
-console.log("Android privacy/permission checks passed for TrackMyRMC 2.0.42 / vc102.");
+console.log("Android privacy/permission checks passed for TrackMyRMC 2.0.43 / vc103.");
