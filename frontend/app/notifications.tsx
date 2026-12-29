@@ -149,7 +149,7 @@ export default function Notifications() {
               Receive orders, quotations, deliveries, payments and safety updates for your approved plants on your registered WhatsApp number.
             </AppText>
             <AppText variant="caption">Registered owner mobile ending {ownerAlerts.data.registered_phone_suffix}</AppText>
-            <AppText variant="label">{ownerAlerts.data.enabled ? "Mobile verified · Alerts enabled" : "Not enabled"}</AppText>
+            <AppText variant="label">{ownerAlerts.data.enabled ? "Consent recorded · Alerts enabled" : "Not enabled"}</AppText>
             {!ownerAlerts.data.delivery_worker_enabled ? <AppText variant="caption">Delivery is not yet activated by TrackMyRMC.</AppText> : null}
             {ownerAlerts.data.enabled ? (
               <Button label="Pause WhatsApp alerts" variant="outline" loading={waBusy} onPress={() => void stopOwnerAlerts()} />
