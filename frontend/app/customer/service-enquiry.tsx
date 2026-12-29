@@ -37,7 +37,7 @@ const MATERIAL_CATEGORIES = {
 } as const;
 const MATERIALS = ["10 MM", "20 MM", "40 MM", ...SAND_OPTIONS, "Cement Bag",
   ...Object.entries(MATERIAL_CATEGORIES).flatMap(([key, category]) => key === "sand" ? [] : [...category.options])] as const;
-const GRADES = ["M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60"] as const;
+const GRADES = ["M7.5", "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60", "M65", "M70", "M75", "M80"] as const;
 const TITLES: Record<Service, string> = {
   cement: "Cement Enquiry",
   labour: "Labour Contractor Enquiry",

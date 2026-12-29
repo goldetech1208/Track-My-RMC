@@ -21,10 +21,7 @@ pub fn clock(value: &str) -> Result<NaiveTime, AppError> {
 }
 pub fn valid_grade(value: &str) -> bool {
     let grade = super::customer_order::canonical_grade(value);
-    [
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&grade.strip_suffix("PILE").unwrap_or(&grade))
+    super::customer_order::supports_concrete_grade(&grade)
 }
 
 pub async fn list(

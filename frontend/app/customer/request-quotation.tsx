@@ -17,13 +17,13 @@ import { useGet } from "@/src/hooks/useApi";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { layout, spacing } from "@/src/theme/tokens";
 
-const GRADES = ["M10","M15","M20","M25","M30","M35","M40","M45","M50","M55","M60"];
+const GRADES = ["M7.5", "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60", "M65", "M70", "M75", "M80"];
 type CreatedLead = { id: string; status: string; message?: string; canonical_request_id?: string };
 type ReviewRequest = {
   id: string; quotation_plant_id?: string; plant_name?: string; grade: string; quantity_m3: number;
   site_address: string; delivery_lat?: number; delivery_lng?: number; delivery_date: string; pump_required: boolean;
 };
-type RequestParams = { reviewId?: string; siteId?: string; grade?: string; quantity?: string; pumpRequired?: string; googlePlaceId?: string; plantId?: string; plantName?: string; orderReview?: string; visit?: string };
+type RequestParams = { reviewId?: string; siteId?: string; siteAddress?: string; deliveryDate?: string; grade?: string; quantity?: string; pumpRequired?: string; googlePlaceId?: string; plantId?: string; plantName?: string; orderReview?: string; visit?: string };
 type FieldName = "customerName" | "email" | "gstin" | "quantity" | "address" | "date" | "phone" | "consent";
 type FieldErrors = Partial<Record<FieldName, string>>;
 const uuid = () => {
@@ -52,7 +52,7 @@ export default function RequestQuotation() {
   }
   if (params.siteId && sites.loading && !sites.data) return <AppText>Loading saved site…</AppText>;
   const effectiveParams = request ? { ...params, plantId: request.quotation_plant_id, plantName: request.plant_name } : params;
-  const address = request?.site_address ?? site?.address ?? "";
+  const address = request?.site_address ?? site?.address ?? params.siteAddress ?? "";
   const lat = request?.delivery_lat ?? site?.lat;
   const lng = request?.delivery_lng ?? site?.lng;
   return <SupplierRequestForm key={formKey} params={effectiveParams} request={request} address={address}
@@ -72,11 +72,12 @@ function SupplierRequestForm({ params, request, address, coords }: {
   const [customerName, setCustomerName] = useState(user?.verified_name || user?.name || "");
   const [email, setEmail] = useState(user?.email || "");
   const [gstin, setGstin] = useState("");
-  const [grade, setGrade] = useState(request?.grade || (GRADES.includes(params.grade ?? "") ? params.grade! : "M25"));
+  const requestedGrade = (params.grade ?? "").replace(/[-_ ]/g, "").toUpperCase();
+  const [grade, setGrade] = useState(request?.grade || (GRADES.includes(requestedGrade) ? requestedGrade : "M25"));
   const [quantity, setQuantity] = useState(request ? String(request.quantity_m3) : params.quantity ?? "");
   const [siteAddress, setSiteAddress] = useState(address);
   const [siteCoords, setSiteCoords] = useState(coords);
-  const [deliveryDate, setDeliveryDate] = useState(request && request.delivery_date >= localDate() ? request.delivery_date : localDate());
+  const [deliveryDate, setDeliveryDate] = useState(request && request.delivery_date >= localDate() ? request.delivery_date : params.deliveryDate && params.deliveryDate >= localDate() ? params.deliveryDate : localDate());
   const [sitePhone, setSitePhone] = useState(user?.phone || "");
   const [pump, setPump] = useState(request?.pump_required ?? (params.pumpRequired === "1"));
   const [shareConsent, setShareConsent] = useState(false);

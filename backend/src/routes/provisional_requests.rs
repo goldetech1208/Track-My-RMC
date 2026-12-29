@@ -41,11 +41,7 @@ pub async fn submit(
         .ok_or_else(|| AppError::BadRequest("Select a plant".into()))?;
     let grade =
         crate::services::customer_order::canonical_grade(form.grade.as_deref().unwrap_or(""));
-    if ![
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&grade.strip_suffix("PILE").unwrap_or(&grade))
-    {
+    if !crate::services::customer_order::supports_concrete_grade(&grade) {
         return Err(AppError::BadRequest(
             "Select a supported concrete grade".into(),
         ));

@@ -23,12 +23,23 @@ struct Validated {
     pricing: Value,
 }
 
+/// Standard selectable strength classes; a plant still needs an active rate or accepted quotation.
+pub const STANDARD_CONCRETE_GRADES: &[&str] = &[
+    "M7.5", "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60", "M65",
+    "M70", "M75", "M80",
+];
+
 pub fn canonical_grade(value: &str) -> String {
     value
         .chars()
         .filter(|c| !matches!(c, '-' | '_' | ' '))
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+/// Accept a canonical grade, including an existing pile-grade suffix.
+pub fn supports_concrete_grade(grade: &str) -> bool {
+    STANDARD_CONCRETE_GRADES.contains(&grade.strip_suffix("PILE").unwrap_or(grade))
 }
 
 fn text(value: &Option<String>, max: usize, required: bool) -> Result<(), AppError> {
@@ -146,12 +157,7 @@ async fn validate(
         ));
     }
     let grade = canonical_grade(&req.concrete_grade);
-    let base = grade.strip_suffix("PILE").unwrap_or(&grade);
-    if ![
-        "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60",
-    ]
-    .contains(&base)
-    {
+    if !supports_concrete_grade(&grade) {
         return Err(AppError::BadRequest("Unsupported concrete grade".into()));
     }
     if req.delivery_date < Utc::now().date_naive() {
@@ -582,6 +588,18 @@ mod central_order_intake_tests {
     use super::{intake_permits_direct_order, require_order_kyc_for_invoice};
     use crate::error::AppError;
     use uuid::Uuid;
+
+    #[test]
+    fn standard_grades_include_low_and_high_strength_classes() {
+        use super::{canonical_grade, STANDARD_CONCRETE_GRADES};
+        assert_eq!(STANDARD_CONCRETE_GRADES.len(), 16);
+        for grade in ["M-7.5", "m10", "M65", "M70", "M75", "M80"] {
+            assert!(STANDARD_CONCRETE_GRADES.contains(&canonical_grade(grade).as_str()));
+        }
+        for grade in ["M5", "M12", "M85", "M999"] {
+            assert!(!STANDARD_CONCRETE_GRADES.contains(&canonical_grade(grade).as_str()));
+        }
+    }
 
     #[test]
     fn only_direct_allows_submitted_orders() {

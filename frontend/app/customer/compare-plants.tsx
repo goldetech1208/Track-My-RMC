@@ -18,7 +18,7 @@ import { useGet } from "@/src/hooks/useApi";
 import { useTheme } from "@/src/theme/ThemeProvider";
 import { fonts, fontSize, radius, spacing } from "@/src/theme/tokens";
 
-const GRADES = ["M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60"];
+const GRADES = ["M7.5", "M10", "M15", "M20", "M25", "M30", "M35", "M40", "M45", "M50", "M55", "M60", "M65", "M70", "M75", "M80"];
 const STORAGE_KEY = "trackmyrmc:free-tools:v1";
 
 type Site = { id: string; name: string; address: string; lat?: number | null; lng?: number | null; is_default?: boolean };
