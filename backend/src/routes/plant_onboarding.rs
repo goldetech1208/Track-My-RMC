@@ -1015,6 +1015,343 @@ pub struct AdminOnboarding {
     pub reason: String,
     #[serde(default)]
     pub welcome_whatsapp: bool,
+    #[serde(default)]
+    pub operational_whatsapp: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerOperationalConsent {
+    pub mobile: String,
+    pub reason: String,
+    pub consent_confirmed: bool,
+}
+
+async fn record_admin_operational_consent(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    admin: &WebAdmin,
+    plant: Uuid,
+    phone: &str,
+    reason: &str,
+) -> Result<bool, AppError> {
+    // The administrator attests to consent already received from this owner.
+    // Never replace an existing preference or revive an owner-initiated STOP.
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO plant_owner_whatsapp_preferences(owner_id,phone,enabled,consented_at)
+         SELECT u.id,ltrim(u.phone,'+'),TRUE,NOW()
+         FROM rmc_plants p JOIN users u ON u.id=p.owner_id
+         WHERE p.id=$1 AND p.is_active AND u.is_active AND u.role IN ('owner','plant_owner')
+           AND ltrim(u.phone,'+')=ltrim($2,'+')
+           AND ltrim(u.phone,'+') ~ '^[1-9][0-9]{9,14}    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Json(body): Json<AdminOnboarding>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    let mut tx = state.db.begin().await?;
+    let result = admin_onboard_in_tx(&state, &admin, &headers, body, &mut tx).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn admin_onboard_in_tx(
+    state: &AppState,
+    admin: &WebAdmin,
+    headers: &HeaderMap,
+    body: AdminOnboarding,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<Json<Value>, AppError> {
+    let why = bounded_text(&body.reason, 10, 500, "Audit reason")?;
+    let name = bounded_text(&body.owner_name, 2, 120, "Owner name")?;
+    let email = normalized_email(&body.email)?;
+    let mobile = normalized_mobile(&body.mobile)?;
+    let id = body.place_id.as_deref().map(checked_place_id).transpose()?;
+    let (plant_name, address, lat, lng) = if let Some(id) = id {
+        if body.plant_name.is_some()
+            || body.address.is_some()
+            || body.lat.is_some()
+            || body.lng.is_some()
+        {
+            return Err(AppError::BadRequest(
+                "Choose Google listing or manual location, not both".into(),
+            ));
+        }
+        // Refetch authoritative location at commit time; never trust client coordinates for a Google listing.
+        let place = google_place_details(state, id).await?;
+        if place["businessStatus"].as_str() == Some("CLOSED_PERMANENTLY") {
+            return Err(AppError::Conflict(
+                "Google lists this business as permanently closed".into(),
+            ));
+        }
+        (
+            bounded_text(
+                place["displayName"]["text"].as_str().unwrap_or_default(),
+                2,
+                160,
+                "Plant name",
+            )?,
+            bounded_text(
+                place["formattedAddress"].as_str().unwrap_or_default(),
+                3,
+                255,
+                "Plant address",
+            )?,
+            place["location"]["latitude"]
+                .as_f64()
+                .filter(|v| (-90.0..=90.0).contains(v))
+                .ok_or_else(|| {
+                    AppError::BadRequest("Google did not provide valid latitude".into())
+                })?,
+            place["location"]["longitude"]
+                .as_f64()
+                .filter(|v| (-180.0..=180.0).contains(v))
+                .ok_or_else(|| {
+                    AppError::BadRequest("Google did not provide valid longitude".into())
+                })?,
+        )
+    } else {
+        if body.confirm_location != Some(true) {
+            return Err(AppError::BadRequest(
+                "Confirm the exact plant location before registration".into(),
+            ));
+        }
+        let lat = body
+            .lat
+            .filter(|v| v.is_finite() && (-90.0..=90.0).contains(v))
+            .ok_or_else(|| AppError::BadRequest("Confirm valid plant latitude".into()))?;
+        let lng = body
+            .lng
+            .filter(|v| v.is_finite() && (-180.0..=180.0).contains(v))
+            .ok_or_else(|| AppError::BadRequest("Confirm valid plant longitude".into()))?;
+        if lat == 0.0 && lng == 0.0 {
+            return Err(AppError::BadRequest(
+                "Confirm the actual plant location, not the default map origin".into(),
+            ));
+        }
+        (
+            bounded_text(
+                body.plant_name.as_deref().unwrap_or_default(),
+                2,
+                160,
+                "Plant name",
+            )?,
+            bounded_text(
+                body.address.as_deref().unwrap_or_default(),
+                3,
+                255,
+                "Plant address",
+            )?,
+            lat,
+            lng,
+        )
+    };
+    let city = bounded_text(&body.city, 2, 100, "City")?;
+    let region = bounded_text(&body.state, 2, 100, "State")?;
+    super::control_center_routes::require_recent_step_up_using(&mut **tx, admin, headers).await?;
+    // Serialize admin-created records with the same normalized plant name.
+    // A nearby same-name or exact same-address record needs manual review rather than a duplicate.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 741))")
+        .bind(&plant_name)
+        .execute(&mut **tx)
+        .await?;
+    let existing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM rmc_plants
+        WHERE google_place_id=$1 OR (lower(btrim(name))=lower(btrim($2))
+          AND (lower(btrim(address_line))=lower(btrim($3))
+            OR (abs(latitude-$4)<0.001 AND abs(longitude-$5)<0.001))))
+        OR EXISTS(SELECT 1 FROM plant_listing_requests WHERE status IN ('PENDING','APPROVED')
+          AND (google_place_id=$1 OR (lower(btrim(name))=lower(btrim($2))
+            AND (lower(btrim(address))=lower(btrim($3))
+              OR (abs(lat-$4)<0.001 AND abs(lng-$5)<0.001)))))",
+    )
+    .bind(id)
+    .bind(&plant_name)
+    .bind(&address)
+    .bind(lat)
+    .bind(lng)
+    .fetch_one(&mut **tx)
+    .await?;
+    if existing {
+        return Err(AppError::Conflict("Plant already registered or awaiting approval; open the existing record or approval queue".into()));
+    }
+    let request_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO plant_listing_requests
+        (source,google_place_id,name,address,city,state,lat,lng,contact_phone,requested_role,
+        claim_requested,applicant_owner_name,applicant_email,applicant_mobile,requested_by,
+        welcome_whatsapp_opt_in_at)
+        VALUES('self_onboarding',$1,$2,$3,$4,$5,$6,$7,$8,'owner',TRUE,$9,$10,$8,$11,
+        CASE WHEN $12 THEN NOW() END) RETURNING id",
+    )
+    .bind(id)
+    .bind(&plant_name)
+    .bind(&address)
+    .bind(&city)
+    .bind(&region)
+    .bind(lat)
+    .bind(lng)
+    .bind(&mobile)
+    .bind(&name)
+    .bind(&email)
+    .bind(admin.user_id)
+    .bind(body.welcome_whatsapp)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| {
+        if e.as_database_error()
+            .is_some_and(|d| d.is_unique_violation())
+        {
+            AppError::Conflict(
+                "Plant or owner already has a pending registration; review existing requests"
+                    .into(),
+            )
+        } else {
+            AppError::DatabaseError(e)
+        }
+    })?;
+    let mut result = approve_in_tx(
+        admin,
+        request_id,
+        ApproveListingBody {
+            city,
+            state: region,
+            pincode: body.pincode,
+            plant_code: None,
+        },
+        tx,
+        Some(&why),
+    )
+    .await?;
+    if body.operational_whatsapp {
+        let plant: Uuid = sqlx::query_scalar(
+            "SELECT plant_id FROM plant_listing_requests WHERE id=$1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        let enabled = record_admin_operational_consent(tx, admin, plant, &mobile, &why).await?;
+        result.0["operational_whatsapp_enabled"] = json!(enabled);
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        checked_maps_url, checked_place_id, normalized_email, normalized_mobile,
+        parse_map_coordinates,
+    };
+
+    #[test]
+    fn map_pin_coordinates_are_bounded() {
+        assert_eq!(
+            parse_map_coordinates("19.02,73.12,18z"),
+            Some((19.02, 73.12))
+        );
+        for invalid in ["NaN,73", "19,181", "0,0", "Panvel", "91,73"] {
+            assert!(parse_map_coordinates(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn admin_map_resolution_rejects_non_google_and_invalid_inputs() {
+        for bad in [
+            "http://maps.app.goo.gl/abc",
+            "https://maps.app.goo.gl.evil.example/abc",
+            "https://user@maps.app.goo.gl/abc",
+            "https://www.google.com/url?q=https://example.com",
+            "https://goo.gl/other",
+            "https://127.0.0.1/maps",
+        ] {
+            assert!(checked_maps_url(bad).is_err(), "{bad}");
+        }
+        assert!(checked_maps_url("https://maps.app.goo.gl/example").is_ok());
+        assert!(checked_maps_url(
+            "https://www.google.com/maps/search/?api=1&query_place_id=ChIJ_test"
+        )
+        .is_ok());
+        assert!(checked_place_id("ChIJ_test").is_ok());
+        assert!(checked_place_id("../other").is_err());
+    }
+
+    #[test]
+    fn normalizes_onboarding_identifiers() {
+        assert_eq!(
+            normalized_email(" OWNER@Example.com ").unwrap(),
+            "owner@example.com"
+        );
+        assert_eq!(normalized_mobile("98765 43210").unwrap(), "919876543210");
+    }
+
+    #[test]
+    fn rejects_invalid_onboarding_identifiers() {
+        assert!(normalized_email("owner@localhost").is_err());
+        assert!(normalized_mobile("123").is_err());
+    }
+}
+
+           AND EXISTS(SELECT 1 FROM plant_listing_requests r
+                      WHERE r.plant_id=p.id AND r.status='APPROVED')
+           AND NOT EXISTS(SELECT 1 FROM play_review_fixtures f
+                          WHERE f.plant_id=p.id OR f.user_id=u.id)
+           AND NOT EXISTS(SELECT 1 FROM whatsapp_marketing_opt_outs o
+                          WHERE o.phone_e164='+'||ltrim(u.phone,'+'))
+         ON CONFLICT(owner_id) DO NOTHING RETURNING owner_id",
+    )
+    .bind(plant)
+    .bind(phone)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(owner) = owner {
+        sqlx::query(
+            "INSERT INTO audit_logs(user_id,action,resource_type,resource_id,metadata)
+             VALUES($1,'plant_owner.whatsapp_consent_recorded','plant',$2,$3)",
+        )
+        .bind(admin.user_id)
+        .bind(plant.to_string())
+        .bind(json!({"owner_id":owner,"source":"admin_attested","reason":reason,
+            "phone_suffix":phone.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>()}))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM plant_owner_whatsapp_eligible
+                       WHERE plant_id=$1 AND phone=ltrim($2,'+'))",
+    )
+    .bind(plant)
+    .bind(phone)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+pub async fn admin_record_operational_consent(
+    State(state): State<AppState>,
+    admin: WebAdmin,
+    headers: HeaderMap,
+    Path(plant): Path<Uuid>,
+    Json(body): Json<OwnerOperationalConsent>,
+) -> Result<Json<Value>, AppError> {
+    admin.require("plant.view")?;
+    admin.require("user.view")?;
+    admin.require("plant_owners.manage")?;
+    super::control_center_routes::require_recent_step_up(&state, &admin, &headers).await?;
+    if !body.consent_confirmed {
+        return Err(AppError::BadRequest(
+            "Confirm the owner's consent to operational WhatsApp alerts".into(),
+        ));
+    }
+    let phone = normalized_mobile(&body.mobile)?;
+    let reason = bounded_text(&body.reason, 10, 500, "Consent evidence")?;
+    let mut tx = state.db.begin().await?;
+    if !record_admin_operational_consent(&mut tx, &admin, plant, &phone, &reason).await? {
+        return Err(AppError::Conflict(
+            "Registered number does not match, owner is not eligible, or an existing preference must be re-enabled by the owner".into(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"enabled":true,"consent_source":"admin_attested"})))
 }
 
 pub async fn admin_onboard(
