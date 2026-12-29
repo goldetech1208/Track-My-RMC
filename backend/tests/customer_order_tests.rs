@@ -342,14 +342,16 @@ async fn mobile_order_contract_uses_server_prices_and_concurrent_retries_create_
     .await
     .unwrap();
     assert_eq!(alerts, 0, "Approved plants must not alert Central Admin");
-    let owner_alerts: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox WHERE plant_id=$1",
-    )
-    .bind(plant)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    assert_eq!(owner_alerts, 0, "Do not send WhatsApp without owner consent");
+    let owner_alerts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM plant_owner_whatsapp_outbox WHERE plant_id=$1")
+            .bind(plant)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        owner_alerts, 0,
+        "Do not send WhatsApp without owner consent"
+    );
     let money: (BigDecimal, BigDecimal) =
         sqlx::query_as("SELECT total_amount,tax_amount FROM orders WHERE customer_id=$1")
             .bind(customer)
@@ -450,12 +452,11 @@ async fn owner_alerts_cover_order_production_transit_and_completion(db: PgPool) 
         .unwrap();
         assert_eq!(queued, 1, "Missing lifecycle alert for {milestone}");
     }
-    let central: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders'",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
+    let central: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM central_operational_alerts WHERE source='orders'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
     assert_eq!(central, 0);
 }
 
