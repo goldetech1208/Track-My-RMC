@@ -377,6 +377,12 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      await page.waitForURL('**/new-order?plantId=fixture-plant-off-page');
      await page.goBack();
      const googlePlant=page.getByTestId('nearby-plant-google:ChIJ_review_fixture');
+     await googlePlant.waitFor();
+     assert.equal(await page.evaluate(() => {
+       const registered=document.querySelector('[data-testid="nearby-plant-fixture-plant"]');
+       const external=document.querySelector('[data-testid="nearby-plant-google:ChIJ_review_fixture"]');
+       return Boolean(registered && external && (registered.compareDocumentPosition(external) & Node.DOCUMENT_POSITION_FOLLOWING));
+     }),true,'registered plant must appear before Google-only listings');
      await googlePlant.getByRole('button',{name:'Plant Profile',exact:true}).click();
      await page.getByRole('button',{name:'Close details',exact:true}).waitFor();
      await page.getByRole('button',{name:'Close details',exact:true}).click();

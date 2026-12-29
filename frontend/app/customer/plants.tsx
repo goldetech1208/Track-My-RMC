@@ -307,11 +307,13 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
         const bReview = b.name === PLAY_REVIEW_PLANT_NAME;
         if (aReview !== bReview) return aReview ? -1 : 1;
       }
+      const verified = Number(b.verified) - Number(a.verified);
+      if (verified) return verified;
+      const enabled = Number(Boolean(b.order_enabled)) - Number(Boolean(a.order_enabled));
+      if (enabled) return enabled;
       if (userLocation) {
         const distance = (a.distance_km ?? Number.POSITIVE_INFINITY) - (b.distance_km ?? Number.POSITIVE_INFINITY);
         if (distance) return distance;
-        const enabled = Number(Boolean(b.order_enabled)) - Number(Boolean(a.order_enabled));
-        if (enabled) return enabled;
       }
       return (a.name || "").localeCompare(b.name || "");
     });
@@ -358,7 +360,10 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
       order_enabled: Boolean(place.order_enabled),
       order_intake_mode: place.registered_plant?.order_intake_mode,
       distance_km: place.distance_km,
-    }));
+    })).sort((a, b) => Number(b.verified) - Number(a.verified)
+      || Number(b.order_enabled) - Number(a.order_enabled)
+      || (a.distance_km ?? Infinity) - (b.distance_km ?? Infinity)
+      || a.name.localeCompare(b.name));
   }, [googleNearby, data]);
 
   const mappedPlants = useMemo(() => [...filtered, ...googleListings], [filtered, googleListings]);
@@ -622,6 +627,35 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
 
               {loading ? <ActivityIndicator accessibilityLabel="Searching nearby plants" color={colors.brand} /> : null}
               <LocationBanner status={locationStatus} locating={locating} onEnable={enableLocation} onRetry={refreshLocation} />
+              {isPlayReviewCustomer ? (
+                <View testID="play-review-nearby-hint" style={[styles.reviewHint, { backgroundColor: colors.brandSoft, borderColor: colors.brand + "44" }]}>
+                  <Ionicons name="shield-checkmark-outline" size={18} color={colors.brand} />
+                  <AppText style={[styles.reviewHintText, { color: colors.onSurfaceSecondary }]}>
+                    Google Play review: {PLAY_REVIEW_PLANT_NAME} is included in this list. Location is optional; choose Not now and the review plant remains available for inspection.
+                  </AppText>
+                </View>
+              ) : null}
+
+            </View>
+          }
+          renderItem={({ item }) => loading && !data ? null : (
+            <NearbyPlantCard plant={item} onSelect={()=>setSelectedPlantId(item.id)} onDetails={()=>{setSelectedPlantId(item.id);setDetails(item);}}
+              onQuotation={() => openSupplierRequest(item, false)}
+              onOrder={() => openPlantOrder(item)} />
+          )}
+          ListFooterComponent={
+              <View style={{gap:16,paddingTop:10}}>
+                {page > 1 || data?.has_more ? (
+                  <View testID="registered-plants-pagination" style={{gap:8}}>
+                    <AppText variant="caption">Registered TrackMyRMC plants · Page {page}</AppText>
+                    <Button label="Previous registered plants" variant="outline"
+                      disabled={page===1 || loading}
+                      onPress={() => { setPage(v=>Math.max(1,v-1)); scrollToResults(); }} />
+                    <Button label="Next registered plants" variant="outline"
+                      disabled={!data?.has_more || loading}
+                      onPress={() => { setPage(v=>v+1); scrollToResults(); }} />
+                  </View>
+                ) : null}
               {userLocation && !filters.verified && !filters.grade.trim() ? (
                 <View testID="google-nearby-plants-section" style={{gap:10,paddingTop:10}}>
                   <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:8}}>
@@ -659,26 +693,7 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
                   })}
                 </View>
               ) : null}
-              {isPlayReviewCustomer ? (
-                <View testID="play-review-nearby-hint" style={[styles.reviewHint, { backgroundColor: colors.brandSoft, borderColor: colors.brand + "44" }]}>
-                  <Ionicons name="shield-checkmark-outline" size={18} color={colors.brand} />
-                  <AppText style={[styles.reviewHintText, { color: colors.onSurfaceSecondary }]}>
-                    Google Play review: {PLAY_REVIEW_PLANT_NAME} is included in this list. Location is optional; choose Not now and the review plant remains available for inspection.
-                  </AppText>
-                </View>
-              ) : null}
 
-            </View>
-          }
-          renderItem={({ item }) => loading && !data ? null : (
-            <NearbyPlantCard plant={item} onSelect={()=>setSelectedPlantId(item.id)} onDetails={()=>{setSelectedPlantId(item.id);setDetails(item);}}
-              onQuotation={() => openSupplierRequest(item, false)}
-              onOrder={() => openPlantOrder(item)} />
-          )}
-          ListFooterComponent={
-            ((userLocation && !filters.verified && !filters.grade.trim() && (googleNearby || googleHasPreviousPage))
-              || page > 1 || data?.has_more) ? (
-              <View style={{gap:16,paddingTop:10}}>
                 {userLocation && !filters.verified && !filters.grade.trim() && (googleNearby || googleHasPreviousPage) ? (
                   <View testID="google-places-pagination" style={{gap:8}}>
                     <AppText variant="caption">Google Maps results · Page {googlePage}</AppText>
@@ -693,19 +708,7 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
                       onPress={() => { nextGooglePage(); scrollToResults(); }} />
                   </View>
                 ) : null}
-                {page > 1 || data?.has_more ? (
-                  <View testID="registered-plants-pagination" style={{gap:8}}>
-                    <AppText variant="caption">Registered TrackMyRMC plants · Page {page}</AppText>
-                    <Button label="Previous registered plants" variant="outline"
-                      disabled={page===1 || loading}
-                      onPress={() => { setPage(v=>Math.max(1,v-1)); scrollToResults(); }} />
-                    <Button label="Next registered plants" variant="outline"
-                      disabled={!data?.has_more || loading}
-                      onPress={() => { setPage(v=>v+1); scrollToResults(); }} />
-                  </View>
-                ) : null}
               </View>
-            ) : null
           }
           ListEmptyComponent={loading && !data ? (
             <View style={{ gap: spacing.md }}>{[0, 1].map((i) => <Skeleton key={i} height={140} style={{ borderRadius: radius.lg }} />)}</View>
@@ -760,6 +763,7 @@ function NearbyPlantCard({ plant, onDetails, onQuotation, onOrder, onSelect, com
           style={actionStyle} />
       </View>
       {orderRoute === "review" ? <AppText variant="caption" color={colors.onSurfaceTertiary}>TrackMyRMC will review your order request.</AppText> : null}
+      {plant.order_intake_mode === "RFQ_ONLY" ? <AppText variant="caption" color={colors.onSurfaceTertiary}>This plant is currently accepting quotations only.</AppText> : null}
     </Card>
   );
 }

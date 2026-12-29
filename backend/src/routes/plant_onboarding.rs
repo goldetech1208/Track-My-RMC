@@ -688,12 +688,13 @@ async fn approve_in_tx(
     .execute(&mut **tx)
     .await?;
 
-    // Admin-assisted onboarding never silently enables direct orders or awards
-    // the separate TMRMC Verified trust status.
+    // Approved admin-assisted onboarding enables direct ordering by default.
+    // This does not award the separate TMRMC Verified trust status; later
+    // explicit admin intake restrictions remain independently enforceable.
     if let Some(why) = admin_reason {
         sqlx::query(
             "INSERT INTO plant_admin_controls(plant_id,order_intake_mode,changed_by,change_reason)
-            VALUES($1,'RFQ_ONLY',$2,$3)",
+            VALUES($1,'DIRECT',$2,$3)",
         )
         .bind(plant_id)
         .bind(auth_user.user_id)
