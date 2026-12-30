@@ -695,6 +695,10 @@ pub fn build_app_router(state: AppState) -> Router {
             get(business_routes::list_plant_customers).post(business_routes::add_plant_customer),
         )
         .route(
+            "/api/business/plants/:plant_id/customers/:customer_id/orders",
+            get(business_routes::list_customer_delivery_orders),
+        )
+        .route(
             "/api/master/sites/:site_id",
             delete(master_data_routes::delete_customer_site),
         )

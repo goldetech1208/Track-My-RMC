@@ -630,7 +630,7 @@ async fn plant_customers(
             WHERE o.plant_id=$1 GROUP BY u.id
          )
          SELECT jsonb_build_object('id',COALESCE(s.id,c.id),'name',COALESCE(s.full_name,c.name),
-           'phone',COALESCE(s.phone,c.phone_e164),'email',s.email,
+           'phone',COALESCE(s.phone,c.phone_e164),'email',s.email,'saved_name',c.name,
            'total_orders',COALESCE(s.total_orders,0),'invite_status',c.invite_status,'invite_phone',c.phone_e164)
          FROM served s FULL JOIN (SELECT * FROM plant_customer_contacts WHERE plant_id=$1) c
            ON c.phone_e164=s.phone_e164
@@ -639,6 +639,52 @@ async fn plant_customers(
     .bind(plant)
     .fetch_all(db)
     .await
+}
+
+// The plant relationship is established by the order itself, not by matching an
+// arbitrary login account to an address-book phone. Contact-only IDs return no orders.
+async fn customer_delivery_orders(
+    db: &sqlx::PgPool,
+    plant: Uuid,
+    customer: Uuid,
+    offset: i64,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'order_number',o.order_number,
+           'grade',o.concrete_grade,'quantity_m3',o.total_quantity_m3::double precision,
+           'status',o.status,'delivery_date',o.delivery_date,'site_name',s.name,
+           'challan_available',EXISTS(SELECT 1 FROM order_loads l JOIN challans c ON c.load_id=l.id WHERE l.order_id=o.id))
+         FROM orders o JOIN customer_sites s ON s.id=o.site_id
+         WHERE o.plant_id=$1 AND o.customer_id=$2 AND o.status<>'draft'
+         ORDER BY o.created_at DESC,o.id DESC LIMIT 51 OFFSET $3",
+    )
+    .bind(plant)
+    .bind(customer)
+    .bind(offset)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct CustomerDeliveryQuery {
+    offset: Option<i64>,
+}
+
+pub async fn list_customer_delivery_orders(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((plant, customer)): Path<(Uuid, Uuid)>,
+    axum::extract::Query(query): axum::extract::Query<CustomerDeliveryQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    ensure_plant_staff_or_owner(&state, &user, plant).await?;
+    use super::staff_module_permissions::{require, Action};
+    require(&state, &user, plant, "quotations", Action::View).await?;
+    require(&state, &user, plant, "dispatch_queue", Action::View).await?;
+    let offset = query.offset.unwrap_or(0).clamp(0, 100_000);
+    let mut orders = customer_delivery_orders(&state.db, plant, customer, offset).await?;
+    let has_more = orders.len() > 50;
+    orders.truncate(50);
+    Ok(Json(json!({"success":true,"orders":orders,"has_more":has_more})))
 }
 
 #[derive(Deserialize)]
@@ -829,6 +875,20 @@ mod plant_customer_tests {
         assert_eq!(rows[0]["total_orders"], 1);
         assert_eq!(rows[0]["id"], customer.to_string());
         assert_eq!(rows[0]["invite_status"], "pending");
+        let deliveries = customer_delivery_orders(&db, plant, customer, 0)
+            .await
+            .unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0]["order_number"], "CONTACT-TEST");
+        assert_eq!(deliveries[0]["challan_available"], false);
+        assert!(customer_delivery_orders(&db, plants[1], customer, 0)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(customer_delivery_orders(&db, plant, Uuid::new_v4(), 0)
+            .await
+            .unwrap()
+            .is_empty());
 
         // The same ten digits can be an international account or a local Indian input.
         // Neither order history nor invitation status may cross between them.

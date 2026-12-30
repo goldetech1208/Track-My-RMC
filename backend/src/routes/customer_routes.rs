@@ -546,8 +546,16 @@ pub async fn get_order_tracking(
     let cid: Uuid = order.get("customer_id");
     let status: String = order.get("status");
 
-    if cid != auth_user.user_id && auth_user.role != "admin" {
-        return Err(AppError::Forbidden("Unauthorized".to_string()));
+    if auth_user.role != "customer" || cid != auth_user.user_id {
+        super::loads_routes::ensure_order_access(&state, &auth_user, order_id, false).await?;
+        super::staff_module_permissions::require_order(
+            &state,
+            &auth_user,
+            order_id,
+            "dispatch_queue",
+            super::staff_module_permissions::Action::View,
+        )
+        .await?;
     }
 
     let active_loads = sqlx::query(
