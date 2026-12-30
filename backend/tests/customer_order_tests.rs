@@ -3286,6 +3286,24 @@ async fn verified_customer_can_submit_order_without_a_rate_card(db: PgPool) {
 #[sqlx::test]
 async fn direct_request_does_not_require_or_consume_published_rate(db: PgPool) {
     let (_, app, customer, plant, token) = fixture(&db).await;
+    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM rmc_plants WHERE id=$1")
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET phone='919000000001' WHERE id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO plant_owner_whatsapp_preferences(owner_id,phone,enabled,consented_at)
+         VALUES($1,'919000000001',TRUE,NOW())",
+    )
+    .bind(owner)
+    .execute(&db)
+    .await
+    .unwrap();
     let date = (chrono::Utc::now().date_naive() + chrono::Duration::days(1)).to_string();
     for grade in ["M25", "M30"] {
         let form = json!({"plant_id":plant.to_string(),"grade":grade,"quantity":"6","date":date,"time":"10:00","site_name":"Site","address":"Manual address","contact":"Site Contact","mobile":"9876543210","notes":"","payment_mode":"ON_DELIVERY","quotation_id":null,"site_id":null,"lat":null,"lng":null,"pump_required":false});
@@ -3307,7 +3325,40 @@ async fn direct_request_does_not_require_or_consume_published_rate(db: PgPool) {
         .await;
         assert_eq!(status, StatusCode::OK, "{request}");
         assert_eq!(request["status"], "PENDING_PRICING");
+        let request_id = request["id"].as_str().unwrap().parse::<Uuid>().unwrap();
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM plant_owner_whatsapp_outbox WHERE owner_id=$1 AND plant_id=$2
+             AND entity_id=$3 AND source='customer_provisional_requests'
+             AND event='New customer order request - pricing pending' AND status='PENDING'",
+        )
+        .bind(owner)
+        .bind(plant)
+        .bind(request_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(queued, 1);
+        let central: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM central_operational_alerts
+             WHERE entity_id=$1 AND source='customer_provisional_requests'",
+        )
+        .bind(request_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(central, 0);
     }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM plant_owner_whatsapp_outbox WHERE owner_id=$1 AND plant_id=$2 AND source='customer_quotation_requests'"
+        )
+        .bind(owner)
+        .bind(plant)
+        .fetch_one(&db)
+        .await
+        .unwrap(),
+        0
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM orders WHERE customer_id=$1")
             .bind(customer)
