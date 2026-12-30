@@ -101,6 +101,7 @@ function CustomerForm({ plant, path, existing, setBusy }: {
     try {
       const result = await apiPost<{ invite_status: string }>(path, token, {
         name: name.trim(), phone: number, whatsapp_consent: consent,
+        whatsapp_sender_consent: consent,
       });
       setSaved(result.invite_status);
     } catch (cause) {
@@ -117,7 +118,7 @@ function CustomerForm({ plant, path, existing, setBusy }: {
     <AppText>{name.trim()} · {formatAccountMobile(number)}</AppText>
     <AppText variant="label">{invitationLabels[saved] ?? "Check invitation status in Plant Customers"}</AppText>
     {saved === "pending" ? <AppText variant="bodyMuted">Refresh Plant Customers to check WhatsApp delivery.</AppText> : null}
-    {saved === "skipped" ? <AppText variant="bodyMuted">Check plant messaging settings and customer consent before trying again.</AppText> : null}
+    {saved === "skipped" ? <AppText variant="bodyMuted">Check plant messaging settings, consent for the TrackMyRMC marketing sender, and whether a previous invitation was already sent before trying again.</AppText> : null}
     {!existing ? <Button label="Add another customer" onPress={() => {
       setName(""); setPhone(""); setConsent(false); setAttempted(false); setSaved("");
     }} /> : null}
@@ -141,7 +142,7 @@ function CustomerForm({ plant, path, existing, setBusy }: {
         <Ionicons name="logo-whatsapp" size={26} color={colors.accentText} />
         <View style={{ flex: 1, gap: 4 }}>
           <AppText variant="label">Invite on WhatsApp</AppText>
-          <AppText variant="caption">The customer agreed to receive a TrackMyRMC download link at this number.</AppText>
+          <AppText variant="caption">The customer agreed to receive one app-download invitation from the TrackMyRMC WhatsApp marketing sender at this number. This does not subscribe them to ongoing promotions.</AppText>
         </View>
         <Ionicons name={consent ? "checkbox" : "square-outline"} size={26} color={colors.accentText} />
       </Pressable>

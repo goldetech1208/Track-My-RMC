@@ -7,6 +7,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 
 import { apiGet, apiPost, apiPut } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { useGet } from "@/src/hooks/useApi";
 import { roleSlotStatus, type PlantJobRole, type PlantRoleAssignment } from "@/src/domain/staffRoleCapacity";
 import { AppText } from "@/src/components/ui/AppText";
 import { Button } from "@/src/components/ui/Button";
@@ -316,11 +317,12 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
   const [modal, setModal] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState<string | null>(null);
   const [adjustRow, setAdjustRow] = useState<Row | null>(null);
   const [adjustAmount, setAdjustAmount] = useState("");
   const [adjustNote, setAdjustNote] = useState("");
   const [adjustSign, setAdjustSign] = useState<1 | -1>(1);
-  const [permissions, setPermissions] = useState<Record<string, { edit: boolean; create: boolean; export: boolean }>>({});
+  const [permissions, setPermissions] = useState<Record<string, { view?: boolean; edit: boolean; create: boolean; export: boolean }>>({});
   const [staffHistory, setStaffHistory] = useState<{events:any[];slots:any[]}>({events:[],slots:[]});
   const [lifecycleReason, setLifecycleReason] = useState("");
   const [managerPolicy,setManagerPolicy]=useState({can_manage_staff:true,can_manage_permissions:false,can_manage_fleet:false,can_manage_drivers:false});
@@ -351,7 +353,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
     setPermissions({});
     if (!isDelegatedStaff || !token) return;
     let active = true;
-    apiGet<{ permissions: { key: string; edit: boolean; create: boolean; export: boolean }[] }>("/staff/module-permissions", token)
+    apiGet<{ permissions: { key: string; view?: boolean; edit: boolean; create: boolean; export: boolean }[] }>("/staff/module-permissions", token)
       .then(result => {
         if (active) setPermissions(Object.fromEntries(result.permissions.map(item => [item.key, item])));
       }).catch(() => { if (active) setPermissions({}); });
@@ -446,9 +448,9 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
     return moduleRows.filter(row => {
       const materialText = [row.raw?.material_type ?? row.raw?.type, row.title].join(" ").toLowerCase().replace(/[_/-]/g, " ");
       return (!materialView || materialView.matches.test(materialText))
-        && (!q || [row.title, row.subtitle, row.meta].some(value => (value || "").toLowerCase().includes(q)));
+        && (!q || [row.title, row.subtitle, row.meta, kind === "customers" ? row.raw?.saved_name : undefined].some(value => String(value || "").toLowerCase().includes(q)));
     });
-  }, [materialView, moduleRows, query]);
+  }, [kind, materialView, moduleRows, query]);
 
   const openForm = () => {
     const initial: Record<string, string> = {};
@@ -686,6 +688,7 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                   setData(null);
                   setResources(null);
                   setQuery("");
+                  setSelectedCustomer(null);
                   setPlantId(p.id);
                 }} style={[styles.chip, { backgroundColor: selected ? colors.brand : colors.surfaceSecondary, borderColor: selected ? colors.brand : colors.border }]}>
                   <AppText style={{ color: selected ? colors.onBrand : colors.onSurface, fontFamily: fonts.semibold, fontSize: 12 }}>{p.name}</AppText>
@@ -745,10 +748,10 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
           </Card>
         ) : (
           <>
-            {moduleRows.length >= 4 || query ? (
+            {kind === "customers" || moduleRows.length >= 4 || query ? (
               <View style={[styles.search, { borderColor: colors.border, backgroundColor: colors.surfaceSecondary }]}>
                 <Ionicons name="search" size={18} color={colors.onSurfaceTertiary} />
-                <TextInput accessibilityLabel="Search records" value={query} onChangeText={setQuery} placeholder="Search…" placeholderTextColor={colors.onSurfaceTertiary} style={{ flex: 1, color: colors.onSurface, fontFamily: fonts.regular }} />
+                <TextInput accessibilityLabel={kind === "customers" ? "Search customers by name" : "Search records"} value={query} onChangeText={setQuery} placeholder={kind === "customers" ? "Search customer name…" : "Search…"} placeholderTextColor={colors.onSurfaceTertiary} style={{ flex: 1, color: colors.onSurface, fontFamily: fonts.regular }} />
               </View>
             ) : null}
             {kind === "staff" && !canManageStaff && !loading ? (
@@ -763,6 +766,14 @@ export function BusinessModule({ kind, preferredPlant, material }: { kind: strin
                     <Badge size="sm" {...r.stockStatus} />
                   ) : kind === "fleet" && r.raw?.status ? <Badge label={r.raw.status} status={r.raw.status} size="sm" /> : null}
                 </View>
+                {kind === "customers" && plantId && (isPlantOwner || permissions.dispatch_queue?.view === true) ? (
+                  <>
+                    <Button label={selectedCustomer === r.id ? "Hide deliveries" : "Orders & challans"} variant="outline"
+                      onPress={() => setSelectedCustomer(old => old === r.id ? null : r.id)} />
+                    {selectedCustomer === r.id ? <CustomerDeliveryOrders key={plantId + ":" + r.id} plantId={plantId} customerId={r.id} owner={isPlantOwner}
+                      canViewChallan={isPlantOwner || permissions.challan_gate_pass?.view === true} /> : null}
+                  </>
+                ) : null}
                 {kind === "customers" && canCreateModule && ["not_requested", "skipped"].includes(r.raw?.invite_status) ? (
                   <Button label="Invite on WhatsApp" variant="outline"
                     onPress={() => router.push(addCustomerPath(plantId ?? undefined, r.id))} />
@@ -916,3 +927,35 @@ const styles = StyleSheet.create({
   sheet: { maxHeight: "88%", borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, borderWidth: 1, padding: spacing.lg },
   adjustSheet: { borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, borderWidth: 1, padding: spacing.lg, gap: spacing.md },
 });
+
+
+type CustomerDelivery = {
+  id: string; order_number: string; grade: string; quantity_m3: number;
+  status: string; delivery_date: string; site_name: string; challan_available: boolean;
+};
+
+function CustomerDeliveryOrders({ plantId, customerId, owner, canViewChallan }: {
+  plantId: string; customerId: string; owner: boolean; canViewChallan: boolean;
+}) {
+  const router = useRouter();
+  const [offset, setOffset] = useState(0);
+  const path = `/business/plants/${encodeURIComponent(plantId)}/customers/${encodeURIComponent(customerId)}/orders?offset=${offset}`;
+  const { data, loading, error, reload } = useGet<{ orders: CustomerDelivery[]; has_more: boolean }>(path);
+  useFocusEffect(useCallback(() => { void reload(); }, [reload]));
+  return <View style={{ gap: spacing.sm }}>
+    {loading ? <AppText variant="caption">Loading deliveries…</AppText>
+      : error ? <><AppText variant="caption">{error}</AppText><Button label="Retry deliveries" variant="outline" onPress={() => void reload()} /></>
+      : !data?.orders.length ? <AppText variant="caption">No delivery orders yet. A delivery order must exist before a challan can be prepared.</AppText>
+      : data.orders.map(order => <Card key={order.id} style={{ gap: spacing.xs }}>
+        <AppText variant="label">{order.order_number}</AppText>
+        <AppText variant="caption">{order.grade} · {order.quantity_m3} m³ · {order.site_name} · {order.delivery_date}</AppText>
+        <Badge label={order.status.replace(/_/g, " ")} status={order.status} orderStatus />
+        <Button label="Manage delivery / plan challan" variant="outline" onPress={() => router.push((owner ? `/order/${order.id}` : `/dispatch-order/${order.id}`) as any)} />
+        {canViewChallan && order.challan_available ? <Button label="View challan" variant="outline" onPress={() => router.push(`/challan/${order.id}` as any)} /> : null}
+        {["dispatched", "in_transit", "en_route", "arrived", "at_site", "pouring", "pod_pending"].includes(order.status.toLowerCase()) ?
+          <Button label="Track live" variant="outline" onPress={() => router.push(`/track/${order.id}` as any)} /> : null}
+      </Card>)}
+    {offset > 0 ? <Button label="Previous deliveries" variant="outline" onPress={() => setOffset(old => Math.max(0, old - 50))} /> : null}
+    {data?.has_more ? <Button label="More deliveries" variant="outline" onPress={() => setOffset(old => old + 50)} /> : null}
+  </View>;
+}

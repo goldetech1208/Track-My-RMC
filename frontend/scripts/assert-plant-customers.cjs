@@ -25,6 +25,9 @@ module.exports = async function assertPlantCustomers(browser, out) {
         plant_id: "one", role, permissions: [{ key: "quotations", view: true, create }, { key: "rate_cards", view: true }],
       };
       else if (path.endsWith("/notifications")) json = { unread: 0, items: [] };
+      else if (path.includes("/customers/") && path.endsWith("/orders")) {
+        json = { orders: path.includes("/customers/0/") ? [{ id: "order-one", order_number: "QA-DELIVERY", grade: "M25", quantity_m3: 6, status: "dispatched", site_name: "Test Site", delivery_date: "2026-12-30", challan_available: true }] : [], has_more: false };
+      }
       else if (path.endsWith("/customers")) {
         if (request.method() === "POST") {
           const body = request.postDataJSON();
@@ -62,7 +65,7 @@ module.exports = async function assertPlantCustomers(browser, out) {
       await save.click();
       await page.getByText("Invite queued", { exact: true }).waitFor();
       assert.deepEqual(requests, [{ path: "/api/business/plants/" + (role === "plant_owner" ? "two" : "one") + "/customers",
-        name: "Test Buyer", phone: "+919000000001", whatsapp_consent: true }]);
+        name: "Test Buyer", phone: "+919000000001", whatsapp_consent: true, whatsapp_sender_consent: true }]);
       await page.getByRole("button", { name: "Add another customer" }).click();
       assert.equal(await page.getByTestId("customer-mobile").inputValue(), "");
       assert.equal(await save.getAttribute("aria-label"), "Save customer");
@@ -71,7 +74,23 @@ module.exports = async function assertPlantCustomers(browser, out) {
       await save.click();
       await page.getByText("No invite requested").waitFor();
       assert.equal(requests[1].whatsapp_consent, false);
+      assert.equal(requests[1].whatsapp_sender_consent, false);
       await page.getByRole("button", { name: "View plant customers" }).click();
+      await page.getByText("Second Buyer", { exact: true }).waitFor();
+      const search = page.getByRole("textbox", { name: "Search customers by name" });
+      await search.fill("second");
+      assert.equal(await page.getByText("Test Buyer", { exact: true }).count(), 0);
+      await search.fill("test buyer");
+      await page.getByText("Test Buyer", { exact: true }).waitFor();
+      assert.equal(await page.getByText("Second Buyer", { exact: true }).count(), 0);
+      if (role === "plant_owner") {
+        await page.getByRole("button", { name: "Orders & challans" }).click();
+        await page.getByText("QA-DELIVERY", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Manage delivery / plan challan" }).waitFor();
+        await page.getByRole("button", { name: "View challan" }).waitFor();
+        await page.getByRole("button", { name: "Track live" }).waitFor();
+      }
+      await search.fill("");
       await page.getByText("Second Buyer", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Invite on WhatsApp" }).click();
       await page.getByRole("heading", { name: "Invite Customer" }).waitFor();

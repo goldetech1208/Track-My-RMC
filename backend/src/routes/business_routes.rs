@@ -630,7 +630,7 @@ async fn plant_customers(
             WHERE o.plant_id=$1 GROUP BY u.id
          )
          SELECT jsonb_build_object('id',COALESCE(s.id,c.id),'name',COALESCE(s.full_name,c.name),
-           'phone',COALESCE(s.phone,c.phone_e164),'email',s.email,
+           'phone',COALESCE(s.phone,c.phone_e164),'email',s.email,'saved_name',c.name,
            'total_orders',COALESCE(s.total_orders,0),'invite_status',c.invite_status,'invite_phone',c.phone_e164)
          FROM served s FULL JOIN (SELECT * FROM plant_customer_contacts WHERE plant_id=$1) c
            ON c.phone_e164=s.phone_e164
@@ -641,12 +641,63 @@ async fn plant_customers(
     .await
 }
 
+// The plant relationship is established by the order itself, not by matching an
+// arbitrary login account to an address-book phone. Contact-only IDs return no orders.
+async fn customer_delivery_orders(
+    db: &sqlx::PgPool,
+    plant: Uuid,
+    customer: Uuid,
+    offset: i64,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',o.id,'order_number',o.order_number,
+           'grade',o.concrete_grade,'quantity_m3',o.total_quantity_m3::double precision,
+           'status',o.status,'delivery_date',o.delivery_date,'site_name',s.name,
+           'challan_available',EXISTS(SELECT 1 FROM order_loads l JOIN challans c ON c.load_id=l.id WHERE l.order_id=o.id))
+         FROM orders o JOIN customer_sites s ON s.id=o.site_id
+         WHERE o.plant_id=$1 AND o.customer_id=$2 AND o.status<>'draft'
+         ORDER BY o.created_at DESC,o.id DESC LIMIT 51 OFFSET $3",
+    )
+    .bind(plant)
+    .bind(customer)
+    .bind(offset)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct CustomerDeliveryQuery {
+    offset: Option<i64>,
+}
+
+pub async fn list_customer_delivery_orders(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((plant, customer)): Path<(Uuid, Uuid)>,
+    axum::extract::Query(query): axum::extract::Query<CustomerDeliveryQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    ensure_plant_staff_or_owner(&state, &user, plant).await?;
+    use super::staff_module_permissions::{require, Action};
+    require(&state, &user, plant, "quotations", Action::View).await?;
+    require(&state, &user, plant, "dispatch_queue", Action::View).await?;
+    let offset = query.offset.unwrap_or(0).clamp(0, 100_000);
+    let mut orders = customer_delivery_orders(&state.db, plant, customer, offset).await?;
+    let has_more = orders.len() > 50;
+    orders.truncate(50);
+    Ok(Json(
+        json!({"success":true,"orders":orders,"has_more":has_more}),
+    ))
+}
+
 #[derive(Deserialize)]
 pub struct PlantCustomer {
     name: String,
     phone: String,
     #[serde(default)]
     whatsapp_consent: bool,
+    // Separate attestation for one invitation from the active marketing sender.
+    #[serde(default)]
+    whatsapp_sender_consent: bool,
 }
 
 pub async fn add_plant_customer(
@@ -703,8 +754,9 @@ async fn save_contact(
     let phone = format!("+{digits}");
     let status: Option<String> = sqlx::query_scalar(
         "INSERT INTO plant_customer_contacts
-         (plant_id,name,phone_e164,created_by,consent_at,consent_by,sender_phone_id,invite_status)
+         (plant_id,name,phone_e164,created_by,consent_at,consent_by,sender_phone_id,sender_consent_at,invite_status)
          SELECT $1,$2,$3,$4,CASE WHEN $5 THEN now() END,CASE WHEN $5 THEN $4 END,$6,
+           CASE WHEN $5 AND $7 AND $6::text IS NOT NULL THEN now() END,
            CASE WHEN NOT $5 THEN 'not_requested'
                 WHEN $6::text IS NULL OR NOT EXISTS (
                   SELECT 1 FROM dispatch_whatsapp_plant_settings WHERE plant_id=$1 AND enabled AND marketing_enabled)
@@ -712,8 +764,10 @@ async fn save_contact(
                   THEN 'skipped' ELSE 'pending' END
          ON CONFLICT (plant_id,phone_e164) DO UPDATE SET
            consent_at=EXCLUDED.consent_at,consent_by=EXCLUDED.consent_by,
-           sender_phone_id=EXCLUDED.sender_phone_id,invite_status=EXCLUDED.invite_status
+           sender_phone_id=EXCLUDED.sender_phone_id,sender_consent_at=EXCLUDED.sender_consent_at,
+           invite_status=EXCLUDED.invite_status,attempted_at=NULL
          WHERE plant_customer_contacts.invite_status IN ('not_requested','skipped')
+           AND plant_customer_contacts.provider_message_id IS NULL
            AND EXCLUDED.invite_status='pending'
          RETURNING invite_status"
     )
@@ -723,6 +777,7 @@ async fn save_contact(
     .bind(actor)
     .bind(input.whatsapp_consent)
     .bind(sender.filter(|s| input.whatsapp_consent && !s.is_empty()))
+    .bind(input.whatsapp_sender_consent)
     .fetch_optional(db)
     .await?;
     status.ok_or_else(|| {
@@ -750,6 +805,7 @@ mod plant_customer_tests {
             name: "Site buyer".into(),
             phone: phone.into(),
             whatsapp_consent,
+            whatsapp_sender_consent: false,
         };
         assert!(
             save_contact(&db, plant, owner, contact("invalid", true), Some("123"))
@@ -780,6 +836,23 @@ mod plant_customer_tests {
             save_contact(&db, plant, owner, contact("9000000001", true), Some("123")).await,
             Err(AppError::Conflict(_))
         ));
+        // Legacy callers must never gain secondary-sender consent implicitly.
+        let scoped: bool = sqlx::query_scalar("SELECT sender_consent_at IS NOT NULL FROM plant_customer_contacts WHERE plant_id=$1 AND phone_e164='+919000000001'")
+            .bind(plant).fetch_one(&db).await.unwrap();
+        assert!(!scoped);
+        sqlx::query("UPDATE plant_customer_contacts SET invite_status='skipped',attempted_at=now() WHERE plant_id=$1 AND phone_e164='+919000000001'")
+            .bind(plant).execute(&db).await.unwrap();
+        let mut renewed = contact("9000000001", true);
+        renewed.whatsapp_sender_consent = true;
+        assert_eq!(
+            save_contact(&db, plant, owner, renewed, Some("123"))
+                .await
+                .unwrap(),
+            "pending"
+        );
+        let scoped: bool = sqlx::query_scalar("SELECT sender_consent_at=consent_at AND sender_phone_id='123' AND attempted_at IS NULL FROM plant_customer_contacts WHERE plant_id=$1 AND phone_e164='+919000000001'")
+            .bind(plant).fetch_one(&db).await.unwrap();
+        assert!(scoped);
         let rows = plant_customers(&db, plant).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["total_orders"], 0);
@@ -804,6 +877,20 @@ mod plant_customer_tests {
         assert_eq!(rows[0]["total_orders"], 1);
         assert_eq!(rows[0]["id"], customer.to_string());
         assert_eq!(rows[0]["invite_status"], "pending");
+        let deliveries = customer_delivery_orders(&db, plant, customer, 0)
+            .await
+            .unwrap();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0]["order_number"], "CONTACT-TEST");
+        assert_eq!(deliveries[0]["challan_available"], false);
+        assert!(customer_delivery_orders(&db, plants[1], customer, 0)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(customer_delivery_orders(&db, plant, Uuid::new_v4(), 0)
+            .await
+            .unwrap()
+            .is_empty());
 
         // The same ten digits can be an international account or a local Indian input.
         // Neither order history nor invitation status may cross between them.
