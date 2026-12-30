@@ -684,7 +684,9 @@ pub async fn list_customer_delivery_orders(
     let mut orders = customer_delivery_orders(&state.db, plant, customer, offset).await?;
     let has_more = orders.len() > 50;
     orders.truncate(50);
-    Ok(Json(json!({"success":true,"orders":orders,"has_more":has_more})))
+    Ok(Json(
+        json!({"success":true,"orders":orders,"has_more":has_more}),
+    ))
 }
 
 #[derive(Deserialize)]
