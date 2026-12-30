@@ -217,6 +217,9 @@ export default function NewOrder() {
   const defaultGrades = DEFAULT_GRADES.map(value => gradeByCanonical.get(value) ?? value);
   const grades = quotationLocked && grade ? [grade] : [...defaultGrades, ...pricedGrades.filter(value => !DEFAULT_GRADES.includes(canonicalGrade(value)))];
   const needsPrivatePrice = Boolean(selectedPlant && grade && !quotationLocked && !gradeByCanonical.has(canonicalGrade(grade)));
+  // A normal Place Order request is independent of the plant's price catalog.
+  // Keep the explicit accepted-quotation and assistant review flows separate.
+  const directIntake = !quotationLocked && !provisionalId && (!assistantMode || needsPrivatePrice);
   const pricingPending = provisionalStatus === "PENDING_PRICING";
   const privatePrice = savedDraft?.private_price;
   const awaitingPrivatePrice = pricingPending && !privatePrice && !quotationLocked;
@@ -291,15 +294,6 @@ export default function NewOrder() {
     finally { finishSubmission(); }
   };
 
-  const requestGradeQuotation = () => {
-    if (!selectedPlant || !grade) return;
-    router.push({ pathname: "/customer/request-quotation", params: {
-      plantId: selectedPlant.id, plantName: selectedPlant.name,
-      grade: canonicalGrade(grade), quantity, siteId: siteId ?? "",
-      siteAddress: address.trim(), deliveryDate: date, pumpRequired: pumpRequired ? "1" : "0",
-    } });
-  };
-
   const submit = async (draft: boolean) => {
     if (submissionInFlight.current) return;
     if (draft) {
@@ -324,7 +318,7 @@ export default function NewOrder() {
     if (!beginSubmission("order")) return;
     try {
       const savedId = await saveDraft();
-      if (needsPrivatePrice && !provisionalId) {
+      if (directIntake) {
         await apiPost(`/customer/order-drafts/${savedId}/direct-request`, token!, {});
         toast("Order request sent directly to the plant. Discuss the rate privately.", "success");
         router.replace("/customer/orders");
@@ -496,7 +490,7 @@ export default function NewOrder() {
           ) : !orderablePlants.length ? (
             <View style={{ gap: spacing.sm }}>
               <AppText variant="bodyMuted">No plants currently accept direct orders.</AppText>
-              <Button label="Browse plants and request a quote" variant="outline" onPress={() => router.push("/customer/plants")} />
+              <Button label="Browse nearby plants" variant="outline" onPress={() => router.push("/customer/plants")} />
             </View>
           ) : (
             <>
@@ -530,7 +524,7 @@ export default function NewOrder() {
 
         {selectedPlant ? (
           <Section title="2. Concrete Grade" subtitle={quotationLocked ? "Locked by quotation" : "Choose the specified structural grade"}>
-            {!quotationLocked ? <AppText variant="caption">{pricedGrades.length ? "You can place an order for any supported grade, even if a rate is not published." : "No published rates. Place an order and discuss the rate directly with the plant."}</AppText> : null}
+            {!quotationLocked ? <AppText variant="caption">Place your order request for any supported grade. Discuss pricing privately with the plant.</AppText> : null}
             <View style={styles.chips}>
               {grades.map((g) => {
                 const sel = g === grade || Boolean(grade && canonicalGrade(g) === canonicalGrade(grade));
@@ -752,10 +746,9 @@ export default function NewOrder() {
         </View> : <View style={[styles.submitPanel, { backgroundColor: colors.surfaceSecondary, borderColor: colors.border }]}>
           <View style={{ gap: 3 }}>
             <AppText style={{ fontFamily: fonts.semibold, fontSize: fontSize.base }}>Ready to continue?</AppText>
-            <AppText variant="caption">{needsPrivatePrice ? "Send your order details directly to the plant. Agree pricing privately. Requesting a quotation is optional." : "Submitting sends an order request for plant review. No payment will be collected now."}</AppText>
+            <AppText variant="caption">{directIntake ? "Send your order requirements directly to the plant. No rate or payment is required to submit." : "Submitting sends an order request for plant review. No payment will be collected now."}</AppText>
           </View>
-          <Button testID="neworder-place" label={!kycOk ? "Complete KYC Now" : awaitingPrivatePrice ? "Awaiting Plant Price" : provisionalId ? "Review Current Order" : assistantMode && !needsPrivatePrice ? "Prepare Order" : "Place Order"} onPress={() => submit(false)} loading={submitting === "order" || submitting === "kyc"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady || awaitingPrivatePrice || Boolean(provisionalId && provisionalStatus !== "PENDING_KYC" && !pricingPending)} icon={<Ionicons name="checkmark-circle-outline" size={18} color={palette.graphite} />} />
-          {selectedPlant && grade && !quotationLocked && !assistantMode ? <Button label="Request Quotation" variant="outline" onPress={requestGradeQuotation} disabled={Boolean(submitting)} /> : null}
+          <Button testID="neworder-place" label={!kycOk ? "Complete KYC Now" : awaitingPrivatePrice ? "Awaiting Plant Price" : provisionalId ? "Review Current Order" : assistantMode && !directIntake ? "Prepare Order" : directIntake ? "Submit Order Request" : "Place Order"} onPress={() => submit(false)} loading={submitting === "order" || submitting === "kyc"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady || awaitingPrivatePrice || Boolean(provisionalId && provisionalStatus !== "PENDING_KYC" && !pricingPending)} icon={<Ionicons name="checkmark-circle-outline" size={18} color={palette.graphite} />} />
           {!kycOk && !provisionalId && !assistantMode && !needsPrivatePrice ? <Button testID="neworder-provisional" label="Send Request & Complete KYC Later" variant="outline" onPress={sendProvisional} loading={submitting === "provisional"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
           {!assistantMode ? <Button testID="neworder-draft" label="Save Draft" variant="outline" onPress={() => submit(true)} loading={submitting === "draft"} disabled={Boolean(submitting) || loadingDraft || Boolean(draftError) || !draftReady} /> : null}
         </View>}

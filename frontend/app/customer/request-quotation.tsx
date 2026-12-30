@@ -33,7 +33,12 @@ const uuid = () => {
 };
 
 export default function RequestQuotation() {
-  const params = useLocalSearchParams<RequestParams>();
+  return <SupplierRequestScreen />;
+}
+
+export function SupplierRequestScreen({ orderOnly = false }: { orderOnly?: boolean }) {
+  const routeParams = useLocalSearchParams<RequestParams>();
+  const params = orderOnly ? { ...routeParams, orderReview: "1", reviewId: undefined } : routeParams;
   const { user } = useAuth();
   const router = useRouter();
   const review = useGet<{ requests: ReviewRequest[] }>(params.reviewId
@@ -194,7 +199,7 @@ function SupplierRequestForm({ params, request, address, coords }: {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{padding:spacing.lg,paddingBottom:spacing.xl,gap:spacing.md,width:"100%",maxWidth:layout.contentMax,alignSelf:"center"}}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back to plants" onPress={() => router.canGoBack() ? router.back() : router.replace("/customer/plants")} style={{flexDirection:"row",alignItems:"center",gap:8,paddingVertical:8}}>
           <Ionicons name="arrow-back" size={22} color={colors.onSurface}/>
-          <AppText variant="heading">{reviewOrder ? "Place Order" : "Request RMC Quotation"}</AppText>
+          <AppText variant="heading">{reviewOrder ? "Request Order" : "Request RMC Quotation"}</AppText>
         </Pressable>
         {result ? (
           <Card style={{gap:spacing.md}}>

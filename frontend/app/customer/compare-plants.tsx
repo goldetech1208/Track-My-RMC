@@ -222,7 +222,7 @@ export default function ComparePlants() {
                 <Button label="New Order" variant="outline" disabled={!comparisonCurrent || loading}
                   onPress={() => item.order_enabled
                     ? router.push({ pathname: "/new-order", params: orderParams(item) })
-                    : router.push({ pathname: "/customer/request-quotation", params: { ...orderParams(item), orderReview: "1" } })} />
+                    : router.push({ pathname: "/customer/request-order", params: orderParams(item) })} />
               </View> : null}
             </View>
           </Card>;

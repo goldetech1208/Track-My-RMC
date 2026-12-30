@@ -258,17 +258,23 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         .await?;
         let Some((id, attempts)) = row else { break };
         // Re-check membership, approval, current phone and exact consent generation.
-        let details: Option<(String, String, String, String)> = sqlx::query_as(
-            "SELECT e.phone,e.plant_name,q.event,q.reference FROM plant_owner_whatsapp_outbox q
+        let details: Option<(String, String, String, String, String, Option<Value>)> =
+            sqlx::query_as(
+                "SELECT e.phone,e.plant_name,q.event,q.reference,q.source,r.snapshot
+             FROM plant_owner_whatsapp_outbox q
              JOIN plant_owner_whatsapp_eligible e ON e.plant_id=q.plant_id
                AND e.owner_id=q.owner_id AND e.consented_at=q.consented_at
+             LEFT JOIN customer_provisional_requests r ON q.source='customer_provisional_requests'
+               AND r.id=q.entity_id AND r.plant_id=q.plant_id
              WHERE q.id=$1 AND q.status='SENDING'",
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
-        let (status, error, provider_id) = if let Some((phone, plant, event, reference)) = details {
-            let params: Vec<Value> = [plant, event, reference]
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+        let (status, error, provider_id) = if let Some(details) = details {
+            let (phone, plant, event, reference, source, snapshot) = details;
+            let activity = owner_activity(&source, &event, snapshot.as_ref());
+            let params: Vec<Value> = [plant, activity, reference]
                 .iter()
                 .map(|arg| json!({"type":"text","text":clean_parameter(arg)}))
                 .collect();
@@ -325,6 +331,37 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+// Use only the immutable order request snapshot and approved template variables.
+// Never include customer contact information, site address or confidential rates.
+fn owner_activity(source: &str, event: &str, snapshot: Option<&Value>) -> String {
+    if source != "customer_provisional_requests"
+        || event != "New customer order request - pricing pending"
+    {
+        return event.to_owned();
+    }
+    let title = "New Customer Order Request";
+    let Some(snapshot) = snapshot else {
+        return title.to_owned();
+    };
+    let grade = super::customer_order::canonical_grade(snapshot["grade"].as_str().unwrap_or(""));
+    let qty = snapshot["quantity"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|q| q.is_finite() && *q > 0.0 && *q <= 10000.0);
+    let date = snapshot["date"]
+        .as_str()
+        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+    if let (true, Some(qty), Some(date)) = (
+        super::customer_order::supports_concrete_grade(&grade),
+        qty,
+        date,
+    ) {
+        format!("{title} | Grade: {grade} | Quantity: {qty} m³ | Required date: {date}")
+    } else {
+        title.to_owned()
+    }
 }
 
 fn clean_parameter(raw: &str) -> String {
@@ -509,6 +546,24 @@ mod tests {
         .await
         .unwrap();
         assert!(!active);
+    }
+
+    #[test]
+    fn direct_order_whatsapp_is_not_a_quotation_and_omits_private_data() {
+        let snapshot = json!({"grade":"M25","quantity":"6.00","date":"2026-12-30","mobile":"private","address":"private","rate":"9999"});
+        let activity = owner_activity(
+            "customer_provisional_requests",
+            "New customer order request - pricing pending",
+            Some(&snapshot),
+        );
+        assert_eq!(
+            activity,
+            "New Customer Order Request | Grade: M25 | Quantity: 6 m³ | Required date: 2026-12-30"
+        );
+        assert_eq!(
+            owner_activity("customer_quotation_requests", "New quotation request", None),
+            "New quotation request"
+        );
     }
 
     #[test]
