@@ -3282,3 +3282,48 @@ async fn verified_customer_can_submit_order_without_a_rate_card(db: PgPool) {
         0
     );
 }
+
+#[sqlx::test]
+async fn direct_request_does_not_require_or_consume_published_rate(db: PgPool) {
+    let (_, app, customer, plant, token) = fixture(&db).await;
+    let date = (chrono::Utc::now().date_naive() + chrono::Duration::days(1)).to_string();
+    for grade in ["M25", "M30"] {
+        let form = json!({"plant_id":plant.to_string(),"grade":grade,"quantity":"6","date":date,"time":"10:00","site_name":"Site","address":"Manual address","contact":"Site Contact","mobile":"9876543210","notes":"","payment_mode":"ON_DELIVERY","quotation_id":null,"site_id":null,"lat":null,"lng":null,"pump_required":false});
+        let (status, draft) = call(
+            &app,
+            "/api/customer/order-drafts",
+            Some(json!({"form":form})),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let id = draft["id"].as_str().unwrap();
+        let (status, request) = call(
+            &app,
+            &format!("/api/customer/order-drafts/{id}/direct-request"),
+            Some(json!({})),
+            &token,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{request}");
+        assert_eq!(request["status"], "PENDING_PRICING");
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM orders WHERE customer_id=$1")
+            .bind(customer)
+            .fetch_one(&db)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM customer_provisional_requests WHERE customer_id=$1 AND status='PENDING_PRICING' AND private_price IS NULL"
+        )
+        .bind(customer)
+        .fetch_one(&db)
+        .await
+        .unwrap(),
+        2
+    );
+}

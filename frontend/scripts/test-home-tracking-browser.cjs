@@ -8,10 +8,22 @@ fs.mkdirSync('tracking-previews',{recursive:true});
  for(const width of [320,390,768,960,1024,1440]){
  let mode='demo';
  let reviewSubmission;
+ let directDraft;
+ let directSubmitted = false;
  const page=await browser.newPage({viewport:{width,height:1000}});
  await page.addInitScript(()=>localStorage.setItem('tmrmc_token',JSON.stringify('isolated-browser-fixture')));
  await page.route('https://trackmyrmc.com/api/**',async route=>{
  const path=new URL(route.request().url()).pathname;
+ if (path.endsWith('/customer/order-drafts') && route.request().method() === 'POST') {
+   directDraft=route.request().postDataJSON().form;
+   await route.fulfill({json:{id:'direct-request-draft'}});
+   return;
+ }
+ if (path.endsWith('/customer/order-drafts/direct-request-draft/direct-request') && route.request().method() === 'POST') {
+   directSubmitted=true;
+   await route.fulfill({json:{id:'direct-fixture',status:'PENDING_PRICING'}});
+   return;
+ }
  if (path.endsWith('/customer/plant-order-requests/admin-review-fixture/place-name')) {
    await route.fulfill({json:{plant_name:'Fixture Google Concrete',attribution:'Google Maps'}});
    return;
@@ -248,6 +260,10 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      const response=await route.fetch({url:'http://127.0.0.1:8765/customer/request-quotation.html'});
      await route.fulfill({response});
    });
+   await page.route('http://127.0.0.1:8765/customer/request-order?*',async route=>{
+     const response=await route.fetch({url:'http://127.0.0.1:8765/customer/request-order.html'});
+     await route.fulfill({response});
+   });
    for(const theme of ['light','dark']){
      reviewSubmission=undefined;
      await page.evaluate(value=>localStorage.setItem('tmrmc_theme_mode',JSON.stringify(value)),theme);
@@ -360,6 +376,8 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      }
      await order.click();
      await page.waitForURL('**/new-order?plantId=fixture-plant');
+     await page.getByRole('button',{name:'Submit Order Request',exact:true}).waitFor();
+     assert.equal(await page.getByRole('button',{name:'Request Quotation',exact:true}).count(),0);
      await page.goBack();
      await plant.getByRole('button',{name:'Request Quotation',exact:true}).click();
      await page.getByRole('button',{name:'Submit Quotation Request',exact:true}).click();
@@ -400,6 +418,8 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      await page.getByRole('button',{name:'Close details',exact:true}).waitFor();
      await page.getByRole('button',{name:'Close details',exact:true}).click();
      await googlePlant.getByTestId('nearby-place-order').click();
+     await page.waitForURL(url=>url.pathname.replace(/\/$/, '')==='/customer/request-order');
+     await page.getByText('Request Order',{exact:true}).waitFor();
      await page.getByRole('textbox',{name:'Required Quantity (m³)',exact:true}).fill('6.5');
      await page.getByRole('textbox',{name:'Delivery Site Address',exact:true}).fill('Sector 18, Panvel');
      await page.getByRole('button',{name:'Submit Order Request',exact:true}).click();
@@ -413,7 +433,26 @@ fs.mkdirSync('tracking-previews',{recursive:true});
      await page.getByText('Fixture Google Concrete',{exact:true}).waitFor();
      await page.getByText('Awaiting Super Admin review',{exact:true}).waitFor();
      await page.getByText('Reference admin-review-fixture',{exact:true}).waitFor();
-     console.log('PASS 320px '+theme+' enlarged labels, header Support and matte RFQ calendar');
+     // With and without a published grade rate, Place Order must take the same request API.
+     for (const grade of ['M30','M25']) {
+       directDraft=undefined;
+       directSubmitted=false;
+       await page.goto('http://127.0.0.1:8765/customer/');
+       await page.getByTestId('action-new').click();
+       await page.getByTestId('neworder-plant-fixture-plant').click();
+       await page.getByTestId('grade-'+grade).click();
+       await page.getByTestId('neworder-site').fill('Synthetic project');
+       await page.getByTestId('neworder-address').fill('Synthetic delivery address, Panvel');
+       await page.getByTestId('neworder-contact').fill('Customer');
+       await page.getByTestId('neworder-mobile').fill('9000000000');
+       await page.getByTestId('neworder-payment-ON_DELIVERY').click();
+       await page.getByTestId('neworder-place').click();
+       await page.waitForURL(url=>url.pathname.replace(/\/$/, '')==='/customer/orders');
+       assert.equal(directSubmitted,true,grade+' must use direct request intake');
+       assert.equal(directDraft.grade,grade);
+       assert.equal(directDraft.quotation_id,null);
+     }
+     console.log('PASS 320px '+theme+' enlarged labels, header Support, RFQ calendar and price-independent order requests');
    }
  }
  await page.close();

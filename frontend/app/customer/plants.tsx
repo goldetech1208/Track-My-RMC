@@ -377,9 +377,9 @@ export function CustomerPlantDiscovery({ homeHeader, homeLocation = null, onHome
       ? { googlePlaceId }
       : { plantId: plant.id };
     router.push({
-      pathname: "/customer/request-quotation",
+      pathname: orderReview ? "/customer/request-order" : "/customer/request-quotation",
       params: {
-        ...supplier, plantName: plant.name, orderReview: orderReview ? "1" : "0",
+        ...supplier, plantName: plant.name,
         visit: String(++requestVisit.current),
       },
     });
