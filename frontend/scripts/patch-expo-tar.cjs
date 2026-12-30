@@ -25,7 +25,7 @@ while (tarManifest.name !== 'tar') {
     tarManifest = JSON.parse(fs.readFileSync(path.join(tarRoot, 'package.json'), 'utf8'));
   }
 }
-if (tarManifest.version !== '8.1.2') throw new Error('Review Expo adapter for tar ' + tarManifest.version);
+if (tarManifest.version !== '8.2.3') throw new Error('Review Expo adapter for tar ' + tarManifest.version);
 const file = path.join(path.dirname(manifest), 'build/src/utils/npm.js');
 const source = fs.readFileSync(file, 'utf8');
 const marker = '/* TrackMyRMC: tar 8 async-iterable adapter */';
@@ -61,4 +61,4 @@ if (source.includes(marker)) {
   const match = matches[0];
   fs.writeFileSync(file, source.slice(0, match.index) + replacement + source.slice(match.index + match[0].length));
 }
-console.log('Verified Expo CLI 54.0.27 tar 8.1.2 compatibility adapter');
+console.log('Verified Expo CLI 54.0.27 tar 8.2.3 compatibility adapter');

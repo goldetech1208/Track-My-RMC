@@ -258,18 +258,19 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
         .await?;
         let Some((id, attempts)) = row else { break };
         // Re-check membership, approval, current phone and exact consent generation.
-        let details: Option<(String, String, String, String, String, Option<Value>)> = sqlx::query_as(
-            "SELECT e.phone,e.plant_name,q.event,q.reference,q.source,r.snapshot
+        let details: Option<(String, String, String, String, String, Option<Value>)> =
+            sqlx::query_as(
+                "SELECT e.phone,e.plant_name,q.event,q.reference,q.source,r.snapshot
              FROM plant_owner_whatsapp_outbox q
              JOIN plant_owner_whatsapp_eligible e ON e.plant_id=q.plant_id
                AND e.owner_id=q.owner_id AND e.consented_at=q.consented_at
              LEFT JOIN customer_provisional_requests r ON q.source='customer_provisional_requests'
                AND r.id=q.entity_id AND r.plant_id=q.plant_id
              WHERE q.id=$1 AND q.status='SENDING'",
-        )
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
+            )
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
         let (status, error, provider_id) = if let Some(details) = details {
             let (phone, plant, event, reference, source, snapshot) = details;
             let activity = owner_activity(&source, &event, snapshot.as_ref());
