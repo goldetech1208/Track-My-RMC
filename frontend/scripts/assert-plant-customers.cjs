@@ -62,7 +62,7 @@ module.exports = async function assertPlantCustomers(browser, out) {
       await save.click();
       await page.getByText("Invite queued", { exact: true }).waitFor();
       assert.deepEqual(requests, [{ path: "/api/business/plants/" + (role === "plant_owner" ? "two" : "one") + "/customers",
-        name: "Test Buyer", phone: "+919000000001", whatsapp_consent: true }]);
+        name: "Test Buyer", phone: "+919000000001", whatsapp_consent: true, whatsapp_sender_consent: true }]);
       await page.getByRole("button", { name: "Add another customer" }).click();
       assert.equal(await page.getByTestId("customer-mobile").inputValue(), "");
       assert.equal(await save.getAttribute("aria-label"), "Save customer");
@@ -71,6 +71,7 @@ module.exports = async function assertPlantCustomers(browser, out) {
       await save.click();
       await page.getByText("No invite requested").waitFor();
       assert.equal(requests[1].whatsapp_consent, false);
+      assert.equal(requests[1].whatsapp_sender_consent, false);
       await page.getByRole("button", { name: "View plant customers" }).click();
       await page.getByText("Second Buyer", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Invite on WhatsApp" }).click();

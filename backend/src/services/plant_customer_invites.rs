@@ -17,7 +17,7 @@ async fn eligible(
           WHERE c.id=$1 AND c.invite_status='sending' AND c.sender_phone_id=$2
             AND c.consent_at > now()-interval '24 hours' AND p.enabled AND p.marketing_enabled
             AND NOT EXISTS (SELECT 1 FROM whatsapp_marketing_opt_outs o WHERE o.phone_e164=c.phone_e164)
-            AND (NOT $3 OR EXISTS (
+            AND (NOT $3 OR (c.sender_consent_at=c.consent_at AND c.consent_by IS NOT NULL) OR EXISTS (
               SELECT 1 FROM admin_marketing_contacts a WHERE a.phone_e164=c.phone_e164
                 AND a.consent_status='OPTED_IN' AND a.consent_sender_phone_id=$2
                 AND a.consent_recorded_at IS NOT NULL)))"
@@ -175,12 +175,17 @@ mod tests {
              VALUES($1,'Customer','+919000000003',now(),'123','sending') RETURNING id"
         ).bind(plant).fetch_one(&db).await.unwrap();
         assert!(!eligible(&db, id, "123", true).await.unwrap());
+        sqlx::query("UPDATE plant_customer_contacts SET sender_consent_at=consent_at,consent_by=(SELECT owner_id FROM rmc_plants WHERE id=$2) WHERE id=$1")
+            .bind(id).bind(plant).execute(&db).await.unwrap();
+        assert!(eligible(&db, id, "123", true).await.unwrap());
+        assert!(!eligible(&db, id, "456", true).await.unwrap());
         assert!(!eligible(&db, id, "456", false).await.unwrap());
         assert!(eligible(&db, id, "123", false).await.unwrap());
         assert!(reserve(&db, id).await.unwrap());
         assert!(!reserve(&db, id).await.unwrap());
         sqlx::query("INSERT INTO whatsapp_marketing_opt_outs(phone_e164,source) VALUES('+919000000003','whatsapp_stop')").execute(&db).await.unwrap();
         assert!(!eligible(&db, id, "123", false).await.unwrap());
+        assert!(!eligible(&db, id, "123", true).await.unwrap());
         sqlx::query("UPDATE plant_customer_contacts SET provider_message_id='wamid.test',invite_status='accepted' WHERE id=$1").bind(id).execute(&db).await.unwrap();
         for (status, sender) in [
             ("read", "456"),
