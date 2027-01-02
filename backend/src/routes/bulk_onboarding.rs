@@ -55,6 +55,11 @@ async fn apply_row(
         .map_err(|_| AppError::BadRequest("Row has missing or invalid fields".into()))?;
     match row {
         ImportRow::Plant(body) => {
+            if body.activation.is_some() {
+                return Err(AppError::BadRequest(
+                    "Use individual plant onboarding to confirm an agreed plan and activate on credit".into(),
+                ));
+            }
             if body.place_id.is_some() {
                 return Err(AppError::BadRequest(
                     "Use the individual Google Maps onboarding flow for Google listings".into(),

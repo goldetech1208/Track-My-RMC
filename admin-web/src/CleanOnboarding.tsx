@@ -95,6 +95,36 @@ const PLAN_LABELS:Record<string,string>={ESSENTIAL_1M:'Monthly',PROFESSIONAL_3M:
 type PublishedPlan={sku:string;amount_minor:number};
 const rupees=(minor:number)=>'₹'+(minor/100).toLocaleString('en-IN',{maximumFractionDigits:2});
 
+export type OnboardingPlanSelection = PublishedPlan & {catalog_version:number};
+export function OnboardingPlanPicker({value,onChange,disabled}:{value:OnboardingPlanSelection|null;onChange:(value:OnboardingPlanSelection|null)=>void;disabled:boolean}) {
+  const [plans,setPlans]=useState<PublishedPlan[]>([]),[version,setVersion]=useState<number|null>(null);
+  const [busy,setBusy]=useState(true),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let active=true;setBusy(true);setError('');setPlans([]);setVersion(null);
+    apiClient.get('/api/plant-plans/launch-catalog').then(({data})=>{
+      if(!active)return;
+      const options:PublishedPlan[]=(Array.isArray(data.plans)?data.plans:[]).filter((p:PublishedPlan)=>Object.prototype.hasOwnProperty.call(PLAN_LABELS,p.sku)&&Number.isSafeInteger(p.amount_minor)&&p.amount_minor>0);
+      if(options.length!==4||new Set(options.map(p=>p.sku)).size!==4||!Number.isSafeInteger(data.catalog_version)||data.catalog_version<1)throw Error('Pricing unavailable');
+      setPlans(options);setVersion(data.catalog_version);
+    }).catch(()=>{if(active)setError('Published pricing unavailable. Refresh before activating.');}).finally(()=>{if(active)setBusy(false);});
+    return()=>{active=false;};
+  },[attempt]);
+  return <div style={{display:'grid',gap:8}}>
+    <label>Agreed subscription plan<select required value={value?.sku||''} disabled={disabled||busy||version===null} onChange={event=>{
+      const plan=plans.find(p=>p.sku===event.target.value);
+      onChange(plan&&version!==null?{...plan,catalog_version:version}:null);
+    }}>
+      <option value="">Select agreed plan</option>
+      {plans.map(plan=><option key={plan.sku} value={plan.sku}>{PLAN_LABELS[plan.sku]} · {rupees(plan.amount_minor)}</option>)}
+    </select></label>
+    {busy&&<p role="status">Loading plans…</p>}
+    {error&&<p role="alert">{error}</p>}
+    <button type="button" disabled={disabled||busy} onClick={()=>{onChange(null);setAttempt(n=>n+1);}}>Refresh published plans</button>
+    {value&&<p role="status"><strong>{rupees(value.amount_minor)} payment due.</strong> Access starts immediately; no checkout or payment is collected.</p>}
+  </div>;
+}
+
+
 function DirectPlanAction({plant,choice,version,refresh}:{plant:PaymentPlant;choice?:PublishedPlan;version?:number|null;refresh:()=>void}){
   const [note,setNote]=useState(''),[saving,setSaving]=useState(false),[error,setError]=useState('');
   const due=plant.direct_plan&&!plant.direct_plan.collected_at?plant.direct_plan:null;

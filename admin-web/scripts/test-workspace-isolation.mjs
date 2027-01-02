@@ -81,7 +81,11 @@ try {
         assert.equal(body.plant_name,'Manual CI Plant');assert.equal(body.address,'Synthetic batching plant address');
         assert.equal(body.lat,19.02);assert.equal(body.lng,73.12);assert.equal(body.confirm_location,true);
         assert.equal(body.place_id,undefined);assert.equal(body.email,'manual-owner@example.invalid');
-        registeredManual=true;return reply({success:true,plant_id:'manual-ci-plant',owner_id:'manual-ci-owner'});
+        assert.deepEqual(body.activation,{sku:'ENTERPRISE_12M',catalog_version:catalogVersion,prior_owner_authorization_confirmed:true});
+        assert.equal(body.reason,undefined,'No separate authorization note');
+        assert.equal(body.welcome_whatsapp,undefined,'No separate welcome consent step');
+        assert.equal(body.operational_whatsapp,undefined,'No separate operational consent step');
+        registeredManual=true;return reply({success:true,plant_id:'manual-ci-plant',owner_id:'manual-ci-owner',subscription_id:'manual-ci-subscription',subscription_status:'ACTIVE',payment_status:'DUE',operational_whatsapp_enabled:true});
       }
       if(path==='/api/control-center/plants/manual-ci-plant/master'){
         assert(registeredManual);
@@ -472,13 +476,16 @@ try {
     await page.getByLabel('Plant state').fill('Maharashtra');
     await page.getByLabel('Plant PIN code').fill('410206');
     await page.getByLabel('I confirmed these coordinates belong to this plant.').check();
-    await page.getByLabel('Owner authorization and onboarding reason').fill('Synthetic confirmed owner authorization');
-    page.once('dialog',dialog=>dialog.accept());
-    await button('Register Plant & Owner').click();
+    assert.equal(await page.getByLabel('Owner authorization and onboarding reason').count(),0);
+    assert.equal(await button('Activate Plant & Owner').isEnabled(),false,'An agreed plan must be selected');
+    await page.getByLabel('Agreed subscription plan').selectOption('ENTERPRISE_12M');
+    await page.getByText('₹79,999 payment due.',{exact:true}).waitFor();
+    await button('Activate Plant & Owner').click();
     await page.getByLabel('Step-up authenticator code',{exact:true}).fill('123456');
     await button('Verify and continue').click();
     await page.getByRole('heading',{name:'Manual CI Plant · Plant record'}).waitFor();
     assert.equal(stepUpVerified,true,'Step-up MFA dialog must verify authenticator and retry action');
+    await page.getByText(/Plant and plan active. No checkout; payment remains due./).waitFor();
     await page.getByText('Plant profile, owner assignment, billing & advanced controls',{exact:true}).click();
     await button('View plant payments').click();
     const commercialPayments=page.getByRole('region',{name:'Plant commercial payments'});
