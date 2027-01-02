@@ -1012,12 +1012,26 @@ pub struct AdminOnboarding {
     pub city: String,
     pub state: String,
     pub pincode: String,
+    #[serde(default)]
     pub reason: String,
     #[serde(default)]
     pub welcome_whatsapp: bool,
     #[serde(default)]
     pub operational_whatsapp: bool,
+    // Optional for legacy callers. The individual admin form uses this atomic
+    // activation path instead of a separate credit grant and consent request.
+    pub activation: Option<AdminActivation>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminActivation {
+    pub sku: String,
+    pub catalog_version: i64,
+    pub prior_owner_authorization_confirmed: bool,
+}
+
+const ACTIVATION_REASON: &str = "Central Admin attested to prior owner authorization, welcome and operational WhatsApp consent, and agreed plan on credit";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1129,7 +1143,27 @@ pub(crate) async fn admin_onboard_in_tx(
     body: AdminOnboarding,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Json<Value>, AppError> {
-    let why = bounded_text(&body.reason, 10, 500, "Audit reason")?;
+    let why = if let Some(activation) = &body.activation {
+        admin.require("payment.view")?;
+        if !activation.prior_owner_authorization_confirmed {
+            return Err(AppError::BadRequest(
+                "Direct activation requires the owner's prior authorization and agreed credit terms".into(),
+            ));
+        }
+        if !matches!(
+            activation.sku.as_str(),
+            "ESSENTIAL_1M" | "PROFESSIONAL_3M" | "BUSINESS_6M" | "ENTERPRISE_12M"
+        ) || activation.catalog_version < 1
+        {
+            return Err(AppError::BadRequest(
+                "Select a published subscription plan".into(),
+            ));
+        }
+        ACTIVATION_REASON.to_owned()
+    } else {
+        bounded_text(&body.reason, 10, 500, "Audit reason")?
+    };
+    let consented_activation = body.activation.is_some();
     let name = bounded_text(&body.owner_name, 2, 120, "Owner name")?;
     let email = normalized_email(&body.email)?;
     let mobile = normalized_mobile(&body.mobile)?;
@@ -1216,6 +1250,12 @@ pub(crate) async fn admin_onboard_in_tx(
     let city = bounded_text(&body.city, 2, 100, "City")?;
     let region = bounded_text(&body.state, 2, 100, "State")?;
     super::control_center_routes::require_recent_step_up_using(&mut **tx, admin, headers).await?;
+    if consented_activation {
+        // Match grant_direct_plan's lock ordering before acquiring identity rows.
+        sqlx::query("SELECT pg_advisory_xact_lock(184,20261211)")
+            .execute(&mut **tx)
+            .await?;
+    }
     // Serialize admin-created records with the same normalized plant name.
     // A nearby same-name or exact same-address record needs manual review rather than a duplicate.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 741))")
@@ -1261,7 +1301,7 @@ pub(crate) async fn admin_onboard_in_tx(
     .bind(&name)
     .bind(&email)
     .bind(admin.user_id)
-    .bind(body.welcome_whatsapp)
+    .bind(body.welcome_whatsapp || consented_activation)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| {
@@ -1289,14 +1329,35 @@ pub(crate) async fn admin_onboard_in_tx(
         Some(&why),
     )
     .await?;
-    if body.operational_whatsapp {
-        let plant: Uuid =
-            sqlx::query_scalar("SELECT plant_id FROM plant_listing_requests WHERE id=$1")
-                .bind(request_id)
-                .fetch_one(&mut **tx)
-                .await?;
+    if body.operational_whatsapp || consented_activation {
+        let (plant, owner): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT p.id,p.owner_id FROM plant_listing_requests r JOIN rmc_plants p ON p.id=r.plant_id WHERE r.id=$1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut **tx)
+        .await?;
         let enabled = record_admin_operational_consent(tx, admin, plant, &mobile, &why).await?;
         result.0["operational_whatsapp_enabled"] = json!(enabled);
+        if let Some(activation) = body.activation {
+            // The existing grant function serializes catalog, checkout and entitlement
+            // changes and records the full catalog price as unpaid. A rejected grant
+            // rolls back the entire onboarding, including the welcome outbox.
+            let subscription_id = sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT grant_direct_plan($1,$2,$3,$4,$5,$6)",
+            )
+            .bind(plant)
+            .bind(owner)
+            .bind(admin.user_id)
+            .bind(&activation.sku)
+            .bind(activation.catalog_version)
+            .bind(&why)
+            .fetch_one(&mut **tx)
+            .await?
+            .ok_or_else(|| AppError::Conflict("Plan activation unavailable. Refresh pricing or review existing registration payments; no new plant was created.".into()))?;
+            result.0["subscription_id"] = json!(subscription_id);
+            result.0["subscription_status"] = json!("ACTIVE");
+            result.0["payment_status"] = json!("DUE");
+        }
     }
     Ok(result)
 }

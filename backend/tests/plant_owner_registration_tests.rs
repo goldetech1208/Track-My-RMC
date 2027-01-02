@@ -391,3 +391,129 @@ async fn commercial_catalog_contains_only_paid_plans_and_annual_multi_role(db: P
     }
     assert_eq!(body["promotions"].as_array().unwrap().len(), 3);
 }
+
+#[sqlx::test]
+async fn admin_onboarding_activates_on_credit_atomically_and_preserves_opt_out(db: PgPool) {
+    use sha2::{Digest, Sha256};
+    let admin: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(phone,email,full_name,role,hashed_password,is_active)
+         VALUES('919876543201','activation-admin@example.invalid','Test Admin','central_admin','test-only',TRUE)
+         RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let token = trackmyrmc_backend::auth::jwt::generate_token(
+        admin,
+        "central_admin",
+        "919876543201",
+        None,
+        &"owner-registration-test-secret".repeat(4),
+        1,
+    )
+    .unwrap();
+    let token_hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    sqlx::query("INSERT INTO control_center_access(user_id,approved,permissions) VALUES($1,TRUE,ARRAY['plant.view','user.view','plant_owners.manage'])")
+        .bind(admin).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO control_center_sessions(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '1 hour')")
+        .bind(admin).bind(&token_hash).execute(&db).await.unwrap();
+    let router = app(db.clone());
+    async fn activate(router: &Router, token: &str, body: Value) -> (StatusCode, Value) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/control-center/plant-onboarding")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+    let mut body = json!({
+        "plant_name":"Atomic Test RMC", "address":"Example Batching Plant Road",
+        "lat":19.02,"lng":73.12,"confirm_location":true,
+        "owner_name":"Test Owner","email":"activation-owner@example.invalid","mobile":"9876543210",
+        "city":"Panvel","state":"Maharashtra","pincode":"410206",
+        "activation":{"sku":"ENTERPRISE_12M","catalog_version":1,"prior_owner_authorization_confirmed":true}
+    });
+    assert_eq!(
+        activate(&router, &token, body.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("INSERT INTO control_center_step_ups(user_id,token_hash,expires_at) VALUES($1,$2,NOW()+INTERVAL '5 minutes')")
+        .bind(admin).bind(&token_hash).execute(&db).await.unwrap();
+    assert_eq!(
+        activate(&router, &token, body.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE control_center_access SET permissions=permissions||ARRAY['payment.view'] WHERE user_id=$1")
+        .bind(admin).execute(&db).await.unwrap();
+    body["activation"]["prior_owner_authorization_confirmed"] = json!(false);
+    assert_eq!(
+        activate(&router, &token, body.clone()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    body["activation"]["prior_owner_authorization_confirmed"] = json!(true);
+    body["activation"]["catalog_version"] = json!(999);
+    assert_eq!(
+        activate(&router, &token, body.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM rmc_plants WHERE name='Atomic Test RMC'),
+                (SELECT count(*) FROM users WHERE email='activation-owner@example.invalid'),
+                (SELECT count(*) FROM plant_listing_requests WHERE name='Atomic Test RMC'),
+                (SELECT count(*) FROM admin_direct_plans)",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        counts,
+        (0, 0, 0, 0),
+        "A stale catalog must roll back all registration changes"
+    );
+    body["activation"]["catalog_version"] = json!(1);
+    let (status, result) = activate(&router, &token, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["subscription_status"], "ACTIVE");
+    assert_eq!(result["payment_status"], "DUE");
+    assert_eq!(result["operational_whatsapp_enabled"], true);
+    let plant: Uuid = result["plant_id"].as_str().unwrap().parse().unwrap();
+    let owner: Uuid = result["owner_id"].as_str().unwrap().parse().unwrap();
+    let valid: bool = sqlx::query_scalar(
+        "SELECT d.amount_minor=7999900 AND d.collected_at IS NULL AND s.status='ACTIVE'
+         AND p.order_intake_mode='DIRECT'
+         AND EXISTS(SELECT 1 FROM plant_owner_whatsapp_eligible e WHERE e.plant_id=d.plant_id AND e.owner_id=d.owner_id)
+         AND (SELECT count(*) FROM plant_owner_welcome_deliveries w JOIN plant_listing_requests r ON r.id=w.request_id
+              WHERE r.plant_id=d.plant_id AND w.status='PENDING')=2
+         AND NOT EXISTS(SELECT 1 FROM plant_plan_payments pay WHERE pay.plant_id=d.plant_id)
+         AND NOT EXISTS(SELECT 1 FROM commercial_live_orders pay WHERE pay.plant_id=d.plant_id)
+         FROM admin_direct_plans d JOIN plant_plan_subscriptions s ON s.id=d.subscription_id
+         JOIN plant_admin_controls p ON p.plant_id=d.plant_id WHERE d.plant_id=$1 AND d.owner_id=$2",
+    ).bind(plant).bind(owner).fetch_one(&db).await.unwrap();
+    assert!(valid);
+    assert_eq!(
+        activate(&router, &token, body.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    // An explicit pause remains effective even for a later plant for this owner.
+    sqlx::query("UPDATE plant_owner_whatsapp_preferences SET enabled=FALSE WHERE owner_id=$1")
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+    body["plant_name"] = json!("Another Atomic Test RMC");
+    body["address"] = json!("Another Example Batching Plant Road");
+    let (status, result) = activate(&router, &token, body).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["subscription_status"], "ACTIVE");
+    assert_eq!(result["operational_whatsapp_enabled"], false);
+}

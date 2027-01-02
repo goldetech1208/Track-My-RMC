@@ -21,7 +21,7 @@ pub struct ImportFile {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ImportRow {
-    Plant(plant_onboarding::AdminOnboarding),
+    Plant(Box<plant_onboarding::AdminOnboarding>),
     Staff {
         plant_id: Uuid,
         email: String,
@@ -55,13 +55,18 @@ async fn apply_row(
         .map_err(|_| AppError::BadRequest("Row has missing or invalid fields".into()))?;
     match row {
         ImportRow::Plant(body) => {
+            if body.activation.is_some() {
+                return Err(AppError::BadRequest(
+                    "Use individual plant onboarding to confirm an agreed plan and activate on credit".into(),
+                ));
+            }
             if body.place_id.is_some() {
                 return Err(AppError::BadRequest(
                     "Use the individual Google Maps onboarding flow for Google listings".into(),
                 ));
             }
             let Json(_) =
-                plant_onboarding::admin_onboard_in_tx(state, admin, headers, body, tx).await?;
+                plant_onboarding::admin_onboard_in_tx(state, admin, headers, *body, tx).await?;
         }
         ImportRow::Staff {
             plant_id,
