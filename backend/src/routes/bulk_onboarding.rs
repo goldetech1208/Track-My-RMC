@@ -21,7 +21,7 @@ pub struct ImportFile {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ImportRow {
-    Plant(plant_onboarding::AdminOnboarding),
+    Plant(Box<plant_onboarding::AdminOnboarding>),
     Staff {
         plant_id: Uuid,
         email: String,
@@ -66,7 +66,7 @@ async fn apply_row(
                 ));
             }
             let Json(_) =
-                plant_onboarding::admin_onboard_in_tx(state, admin, headers, body, tx).await?;
+                plant_onboarding::admin_onboard_in_tx(state, admin, headers, *body, tx).await?;
         }
         ImportRow::Staff {
             plant_id,
